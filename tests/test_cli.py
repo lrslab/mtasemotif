@@ -262,8 +262,15 @@ def test_db_fetch_rejects_tigrfams_without_source(tmp_path: Path) -> None:
     db_dir.mkdir()
     write_manifest(db_dir / "manifest.json", DbManifest())
 
-    with pytest.raises(MtaseMotifError, match="requires --source"):
+    with pytest.raises(MtaseMotifError) as excinfo:
         db_fetch(FetchTarget.tigrfams, db_dir=db_dir, source=None)
+
+    message = str(excinfo.value)
+    assert "requires --source" in message
+    assert "TIGRFAMs_15.0_HMM.LIB" in message
+    assert "mtase-motif db index" in message
+    assert "hmmpress" in message
+    assert "hmmsearch" in message
 
 
 def test_db_status_reports_provider_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

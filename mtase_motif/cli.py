@@ -31,6 +31,15 @@ app.add_typer(db_app, name="db")
 console = Console()
 log = logging.getLogger("mtase_motif")
 
+TIGRFAMS_SOURCE_HELP = (
+    "tigrfams fetch is local-source-only and requires --source.\n"
+    "Use a TIGRFAMs HMM file, or a directory containing one of: "
+    "TIGRFAMs.hmm(.gz), TIGRFAMs_15.0_HMM.LIB(.gz), or *.HMM.LIB(.gz).\n"
+    "Example: mtase-motif db fetch tigrfams --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz\n"
+    "Then run: mtase-motif db index\n"
+    "HMMER tools are required: hmmpress during indexing and hmmsearch during runs."
+)
+
 
 class FetchTarget(str, Enum):
     pfam = "pfam"
@@ -174,10 +183,7 @@ def db_fetch(
         raise MtaseMotifError("DB not initialized. Run: mtase-motif db init")
 
     if target is FetchTarget.tigrfams and source is None:
-        raise MtaseMotifError(
-            "tigrfams fetch is local-source-only and requires --source.\n"
-            "Example: mtase-motif db fetch tigrfams --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz"
-        )
+        raise MtaseMotifError(TIGRFAMS_SOURCE_HELP)
 
     if source is not None:
         source = expand_path(source)

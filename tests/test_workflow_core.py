@@ -45,6 +45,46 @@ def _enzymes_tsv(path: Path) -> None:
     )
 
 
+def _candidate_rows(path: Path) -> list[dict[str, str]]:
+    lines = path.read_text().splitlines()
+    if len(lines) <= 1:
+        return []
+    header = lines[0].split("\t")
+    return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+def _build_candidate_rows(
+    tmp_path: Path,
+    *,
+    pfam_text: str = "",
+    tigr_text: str = "",
+    gff_text: Optional[str] = None,
+) -> list[dict[str, str]]:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(pfam_text)
+    tigr_domtbl.write_text(tigr_text)
+    gff.write_text(
+        gff_text
+        if gff_text is not None
+        else "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+    return _candidate_rows(out_tsv)
+
+
 def test_build_candidates_maps_prodigal_protein_ids_back_to_gff_coords(tmp_path: Path) -> None:
     pfam_domtbl = tmp_path / "pfam.domtblout"
     tigr_domtbl = tmp_path / "tigr.domtblout"
@@ -201,6 +241,683 @@ def test_build_candidates_uses_hmmsearch_orientation_for_tigrfams(tmp_path: Path
     assert row["candidate_id"] == "ctg1_9"
     assert row["contig"] == "ctg1"
     assert row["methylation_hint"] == "m6A"
+
+
+def test_build_candidates_ignores_hmmsearch_target_description_for_model_identity(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        tigr_text=(
+            "ctg1_9 - 300 Unrelated_model TIGR99999 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "HsdM Type I methyltransferase\n"
+        ),
+    )
+
+    assert rows == []
+
+
+def test_build_candidates_uses_hmmsearch_query_hmm_accession_without_target_description(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        tigr_text=(
+            "ctg1_9 - 300 ShortName TIGR00497.1 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "hypothetical protein\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] == "type_I_like"
+    assert rows[0]["methylation_hint"] == "m6A"
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "SAM-dependent_methyltransferase",
+        "rRNA_methyltransferase",
+        "tRNA_methyltransferase",
+        "protein_methyltransferase",
+        "small-molecule_methyltransferase",
+    ],
+)
+def test_build_candidates_rejects_generic_tigrfam_methyltransferase_text(
+    tmp_path: Path,
+    model_name: str,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        tigr_text=(
+            f"ctg1_9 - 300 {model_name} TIGR99999 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "hypothetical protein\n"
+        ),
+    )
+
+    assert rows == []
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "DNA_adenine_methyltransferase",
+        "restriction-modification_methyltransferase",
+    ],
+)
+def test_build_candidates_accepts_dna_or_rm_specific_tigrfam_methyltransferase_text(
+    tmp_path: Path,
+    model_name: str,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        tigr_text=(
+            f"ctg1_9 - 300 {model_name} TIGR99999 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "hypothetical protein\n"
+        ),
+    )
+
+    assert len(rows) == 1
+
+
+def test_build_candidates_keeps_type_i_hsdm_hint_without_neighbor_context(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+    )
+    tigr_domtbl.write_text(
+        "ctg1_9 - 300 HsdM TIGR00001 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction enzyme M subunit\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    lines = out_tsv.read_text().splitlines()
+    assert len(lines) == 2
+    header = lines[0].split("\t")
+    row = dict(zip(header, lines[1].split("\t")))
+    assert row["type_hint"] == "type_I_like"
+    assert row["methylation_hint"] == "m6A"
+    assert "cand_typeI_M" in row["neighborhood_features"]
+
+
+def test_build_candidates_recovers_pf02384_n6_mtase_candidate(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 N-6 DNA methylase\n"
+    )
+    tigr_domtbl.write_text("")
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    rows = _candidate_rows(out_tsv)
+    assert len(rows) == 1
+    assert rows[0]["candidate_id"] == "ctg1_9"
+    assert rows[0]["type_hint"] == "type_II_or_orphan_like"
+    assert rows[0]["methylation_hint"] == "m6A"
+
+
+def test_build_candidates_uses_versioned_pf02384_as_type_i_core_evidence(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "N6_Mtase PF02384.18 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "N-6 DNA methylase\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["methylation_hint"] == "m6A"
+    assert "cand_typeI_M_core_pfam" in rows[0]["neighborhood_features"]
+
+
+@pytest.mark.parametrize(
+    ("model_name", "model_acc", "expected_methylation"),
+    [
+        ("N6_N4_Mtase", "PF01555.99", "m6A/m4C"),
+        ("DNA_methylase", "PF00145.99", "m5C"),
+    ],
+)
+def test_build_candidates_normalizes_versioned_pfam_candidate_accessions(
+    tmp_path: Path,
+    model_name: str,
+    model_acc: str,
+    expected_methylation: str,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            f"{model_name} {model_acc} 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "DNA methylase\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["methylation_hint"] == expected_methylation
+
+
+def test_build_candidates_pf02384_plus_pf12161_is_type_i_like(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 N-6 DNA methylase\n"
+        "HsdM_N PF12161.2 100 ctg1_9 - 300 1e-20 100.0 0.0 1 1 1e-40 1e-40 100.0 0.0 1 80 1 80 1 80 0.99 HsdM N-terminal domain\n"
+    )
+    tigr_domtbl.write_text("")
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    row = _candidate_rows(out_tsv)[0]
+    assert row["type_hint"] == "type_I_like"
+    assert row["methylation_hint"] == "m6A"
+    assert "cand_typeI_M_core_pfam" in row["neighborhood_features"]
+    assert "cand_typeI_M_support_pfam" in row["neighborhood_features"]
+
+
+def test_build_candidates_pf01555_plus_pf12161_is_type_i_like_with_m6a_hint(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+            "HsdM_N PF12161.2 100 ctg1_9 - 300 1e-20 100.0 0.0 1 1 "
+            "1e-40 1e-40 100.0 0.0 1 80 1 80 1 80 0.99 HsdM N-terminal domain\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] == "type_I_like"
+    assert rows[0]["methylation_hint"] == "m6A"
+
+
+def test_build_candidates_pf12161_alone_not_strong_mtase_candidate(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "HsdM_N PF12161.2 100 ctg1_9 - 300 1e-20 100.0 0.0 1 1 1e-40 1e-40 100.0 0.0 1 80 1 80 1 80 0.99 HsdM N-terminal domain\n"
+    )
+    tigr_domtbl.write_text("")
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    assert _candidate_rows(out_tsv) == []
+
+
+def test_build_candidates_versioned_pf12161_alone_not_strong_mtase_candidate(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "HsdM_N PF12161.99 100 ctg1_9 - 300 1e-20 100.0 0.0 1 1 "
+            "1e-40 1e-40 100.0 0.0 1 80 1 80 1 80 0.99 HsdM N-terminal domain\n"
+        ),
+    )
+
+    assert rows == []
+
+
+def test_build_candidates_versioned_type_i_context_pfams_alone_are_not_candidates(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "Methylase_S PF01420.99 100 ctg1_10 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type I restriction modification DNA specificity domain\n"
+            "HSDR_N PF04313.99 100 ctg1_11 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type I restriction enzyme R protein N terminus\n"
+        ),
+        gff_text=(
+            "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+            "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+        ),
+    )
+
+    assert rows == []
+
+
+def test_build_candidates_recovers_tigr00497_accession_only_hsdm(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text("")
+    tigr_domtbl.write_text(
+        "ctg1_9 - 300 ShortName TIGR00497.1 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 uninformative\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    row = _candidate_rows(out_tsv)[0]
+    assert row["type_hint"] == "type_I_like"
+    assert row["methylation_hint"] == "m6A"
+
+
+def test_build_candidates_recovers_tigr00497_model_name_when_accession_missing(
+    tmp_path: Path,
+) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text("")
+    tigr_domtbl.write_text(
+        "ctg1_9 - 300 TIGR00497 - 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 uninformative\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    assert _candidate_rows(out_tsv)[0]["type_hint"] == "type_I_like"
+
+
+def test_build_candidates_promotes_pf02384_with_type_i_neighbors(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 N-6 DNA methylase\n"
+    )
+    tigr_domtbl.write_text(
+        "ctg1_10 - 300 HsdS TIGR00010 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I specificity subunit\n"
+        "ctg1_11 - 300 HsdR TIGR00011 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction subunit\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    rows = _candidate_rows(out_tsv)
+    assert [row["candidate_id"] for row in rows] == ["ctg1_9"]
+    row = rows[0]
+    assert row["type_hint"] == "type_I_like"
+    assert "near_typeI_S=ctg1_10" in row["neighborhood_features"]
+    assert "near_typeI_R=ctg1_11" in row["neighborhood_features"]
+
+
+def test_build_candidates_uses_pfam_type_i_context_neighbors(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 N-6 DNA methylase\n"
+        "Methylase_S PF01420.23 100 ctg1_10 - 300 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction modification DNA specificity domain\n"
+        "HSDR_N PF04313.17 100 ctg1_11 - 300 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction enzyme R protein N terminus\n"
+    )
+    tigr_domtbl.write_text("")
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    rows = _candidate_rows(out_tsv)
+    assert [row["candidate_id"] for row in rows] == ["ctg1_9"]
+    row = rows[0]
+    assert row["type_hint"] == "type_I_like"
+    assert "near_typeI_S=ctg1_10" in row["neighborhood_features"]
+    assert "near_typeI_R=ctg1_11" in row["neighborhood_features"]
+
+
+def test_build_candidates_promotes_pf01555_with_strong_type_i_neighborhood(
+    tmp_path: Path,
+) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+    )
+    tigr_domtbl.write_text(
+        "ctg1_10 - 300 HsdS TIGR00010 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I specificity subunit\n"
+        "ctg1_11 - 300 HsdR TIGR00011 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction subunit\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    row = _candidate_rows(out_tsv)[0]
+    assert row["type_hint"] == "type_I_like"
+    assert row["methylation_hint"] == "m6A"
+    assert "near_typeI_S=ctg1_10" in row["neighborhood_features"]
+    assert "near_typeI_R=ctg1_11" in row["neighborhood_features"]
+
+
+def test_build_candidates_does_not_promote_pf01555_with_only_weak_hsdr_neighbor(
+    tmp_path: Path,
+) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+        "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+    )
+    tigr_domtbl.write_text(
+        "ctg1_11 - 300 HsdR_like TIGR00011 100 1e-30 200.0 0.0 1 1 "
+        "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 generic restriction protein\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    row = _candidate_rows(out_tsv)[0]
+    assert row["type_hint"] == "type_II_rm_like"
+    assert row["methylation_hint"] == "m6A/m4C"
+    assert "near_typeI_R=ctg1_11" in row["neighborhood_features"]
+
+
+def test_build_candidates_does_not_report_hsds_or_hsdr_as_mtase_candidates(
+    tmp_path: Path,
+) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text("")
+    tigr_domtbl.write_text(
+        "ctg1_10 - 300 HsdS TIGR00010 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I specificity subunit\n"
+        "ctg1_11 - 300 HsdR TIGR00011 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction subunit\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+        "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    assert _candidate_rows(out_tsv) == []
+
+
+def test_build_candidates_does_not_treat_type_iig_as_type_i(tmp_path: Path) -> None:
+    pfam_domtbl = tmp_path / "pfam.domtblout"
+    tigr_domtbl = tmp_path / "tigr.domtblout"
+    gff = tmp_path / "genes.gff"
+    out_tsv = tmp_path / "mtase_candidates.tsv"
+
+    pfam_domtbl.write_text(
+        "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+    )
+    tigr_domtbl.write_text(
+        "ctg1_9 - 300 Type_IIG_MTase TIGR00002 100 1e-30 200.0 0.0 1 1 1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type IIG methyltransferase\n"
+    )
+    gff.write_text(
+        "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+    )
+
+    build_candidates(
+        pfam_domtbl_path=pfam_domtbl,
+        tigr_domtbl_path=tigr_domtbl,
+        gff_path=gff,
+        out_path=out_tsv,
+        pfam_evalue_thresh=1e-5,
+        tigr_evalue_thresh=1e-5,
+        max_domains=5,
+    )
+
+    lines = out_tsv.read_text().splitlines()
+    assert len(lines) == 2
+    header = lines[0].split("\t")
+    row = dict(zip(header, lines[1].split("\t")))
+    assert row["type_hint"] == "type_II_or_orphan_like"
+
+
+def test_build_candidates_blocks_pf02384_type_iig_from_type_i_classification(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type IIG restriction-modification methyltransferase\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] != "type_I_like"
+    assert "cand_typeIIG" in rows[0]["neighborhood_features"]
+
+
+def test_build_candidates_blocks_type_iig_even_with_hsds_hsdr_context(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type IIG restriction-modification methyltransferase\n"
+        ),
+        tigr_text=(
+            "ctg1_10 - 300 HsdS TIGR00010 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I specificity subunit\n"
+            "ctg1_11 - 300 HsdR TIGR00011 100 1e-30 200.0 0.0 1 1 "
+            "1e-45 1e-45 200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction subunit\n"
+        ),
+        gff_text=(
+            "ctg1\tProdigal:2.6\tCDS\t100\t900\t.\t+\t0\tID=1_9;partial=00;start_type=ATG;\n"
+            "ctg1\tProdigal:2.6\tCDS\t1200\t1800\t.\t+\t0\tID=1_10;partial=00;start_type=ATG;\n"
+            "ctg1\tProdigal:2.6\tCDS\t2200\t3000\t.\t+\t0\tID=1_11;partial=00;start_type=ATG;\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] != "type_I_like"
+    assert "near_typeI_S=ctg1_10" in rows[0]["neighborhood_features"]
+    assert "near_typeI_R=ctg1_11" in rows[0]["neighborhood_features"]
+
+
+def test_build_candidates_blocks_type_iig_rease_mtase_fusion_text_from_type_i(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "N6_Mtase PF02384.9 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 "
+            "1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type IIG restriction endonuclease methyltransferase fusion\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] != "type_I_like"
+
+
+def test_build_candidates_uses_best_candidate_hit_not_stronger_support_hit(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "HsdM_N PF12161.2 100 ctg1_9 - 300 1e-80 300.0 0.0 1 1 "
+            "1e-80 1e-80 300.0 0.0 1 80 1 80 1 80 0.99 HsdM N-terminal domain\n"
+            "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-20 100.0 0.0 1 1 "
+            "1e-20 1e-20 100.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["type_hint"] == "type_I_like"
+    assert rows[0]["methylation_hint"] == "m6A"
+    assert "pfam_hit PF01555(N6_N4_Mtase)" in rows[0]["rationale"]
+
+
+def test_build_candidates_context_domains_and_generic_tigr_hit_do_not_make_candidate(
+    tmp_path: Path,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "Methylase_S PF01420.23 100 ctg1_9 - 300 1e-80 300.0 0.0 1 1 "
+            "1e-80 1e-80 300.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type I restriction modification DNA specificity domain\n"
+            "HSDR_N PF04313.17 100 ctg1_9 - 300 1e-70 280.0 0.0 1 1 "
+            "1e-70 1e-70 280.0 0.0 1 100 1 100 1 100 0.99 "
+            "Type I restriction enzyme R protein N terminus\n"
+        ),
+        tigr_text=(
+            "ctg1_9 - 300 SAM-dependent_methyltransferase TIGR99999 100 1e-20 100.0 "
+            "0.0 1 1 1e-20 1e-20 100.0 0.0 1 100 1 100 1 100 0.99 "
+            "hypothetical protein\n"
+        ),
+    )
+
+    assert rows == []
 
 
 def test_extract_candidate_proteins_strips_terminal_stop_codons(tmp_path: Path) -> None:

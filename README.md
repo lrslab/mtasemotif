@@ -57,8 +57,8 @@ source .venv/bin/activate
 
 This keeps `prodigal`, `hmmscan`, `hmmsearch`, `hmmpress`, `mmseqs` or
 `blastp`, and `fimo` on `PATH` while the Python package stays in `.venv`.
-`tigrfams` remains local-source-only, so you only use `--source` for that
-target when you already have a local TIGRFAMs HMM install.
+The conda environment provides the HMMER tools used for TIGRFAMs, but it does
+not download the TIGRFAMs model library itself.
 
 ### 2. Create and populate the local database
 
@@ -79,12 +79,38 @@ Downloaded databases live outside the package by default under
 `~/.cache/mtase-motif/db`, but using `--db-dir "$DB_DIR"` keeps this walkthrough
 local to the repo.
 
+The curated Pfam subset includes MTase catalytic domains plus Type I context
+models (`PF02384`, `PF12161`, `PF01420`, and `PF04313`). Pfam-only runs can
+therefore recover Type I-like candidates when the MTase core/support domains or
+nearby S/R context are present. TIGRFAMs remains optional, but it adds direct
+HsdM/S/R and Type III Mod/Res context and can make type hints more specific.
+
+To enable TIGRFAMs, download or otherwise obtain the TIGRFAMs HMM library
+separately, then point `--source` at the file or at a directory containing one
+of these names:
+
+- `TIGRFAMs.hmm`
+- `TIGRFAMs.hmm.gz`
+- `TIGRFAMs_15.0_HMM.LIB`
+- `TIGRFAMs_15.0_HMM.LIB.gz`
+- another `*.HMM.LIB` or `*.HMM.LIB.gz`
+
+Then import and rebuild indexes:
+
+```bash
+mtase-motif db fetch tigrfams --db-dir "$DB_DIR" --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz
+mtase-motif db index --db-dir "$DB_DIR"
+mtase-motif db status --db-dir "$DB_DIR"
+```
+
+`db index` needs `hmmpress`; `mtase-motif run` uses `hmmsearch` when the
+TIGRFAMs subset is present.
+
 Offline and local-mirror examples:
 
 ```bash
 mtase-motif db fetch pfam --db-dir "$DB_DIR" --source /path/to/Pfam-A.hmm.gz
 mtase-motif db fetch rebase --db-dir "$DB_DIR" --source /path/to/rebase_emboss_dir
-mtase-motif db fetch tigrfams --db-dir "$DB_DIR" --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz
 mtase-motif db index --db-dir "$DB_DIR"
 ```
 
@@ -165,5 +191,7 @@ make sdist-check
 make package-check
 ```
 
-Tagged releases are set up for GitHub Releases and PyPI publishing through the
-GitHub Actions workflows in `.github/workflows/`.
+Release notes live in `CHANGELOG.md`. Before tagging a release, bump
+`mtase_motif/__init__.py`, run `make package-check`, then push a matching tag
+such as `v0.1.1`. Tagged releases are set up for GitHub Releases and PyPI
+publishing through the GitHub Actions workflows in `.github/workflows/`.

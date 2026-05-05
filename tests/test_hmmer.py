@@ -49,6 +49,9 @@ def test_parse_domtblout_basic(tmp_path: Path) -> None:
     assert hit.model_acc == "PF01555"
     assert hit.model_name == "N6_N4_Mtase"
     assert hit.source == "pfam"
+    assert hit.model_description == "desc"
+    assert hit.sequence_description == ""
+    assert hit.description == "desc"
 
 
 def test_parse_domtblout_hmmsearch_uses_target_as_query_id(tmp_path: Path) -> None:
@@ -64,3 +67,69 @@ def test_parse_domtblout_hmmsearch_uses_target_as_query_id(tmp_path: Path) -> No
     assert hit.model_acc == "TIGR01234"
     assert hit.model_name == "TIGR01234"
     assert hit.source == "tigrfams"
+    assert hit.model_description == ""
+    assert hit.sequence_description == "desc"
+    assert hit.description == "desc"
+
+
+def test_parse_domtblout_preserves_description_text(tmp_path: Path) -> None:
+    hmmscan_domtbl = tmp_path / "hmmscan.domtblout"
+    hmmscan_domtbl.write_text(
+        _domtbl_line(
+            "N6_Mtase",
+            "PF02384.9",
+            "gene1",
+            1e-50,
+        ).replace("desc\n", "N-6 DNA methylase Type I core domain\n")
+    )
+
+    hmmscan_hits = parse_domtblout(hmmscan_domtbl, 1e-5, source="pfam")
+    assert hmmscan_hits["gene1"][0].model_description == (
+        "N-6 DNA methylase Type I core domain"
+    )
+    assert hmmscan_hits["gene1"][0].sequence_description == ""
+
+    hmmsearch_domtbl = tmp_path / "hmmsearch.domtblout"
+    hmmsearch_domtbl.write_text(
+        "protein123 - 300 HsdM TIGR00497.1 100 1e-30 200.0 0.0 1 1 1e-40 1e-40 "
+        "200.0 0.0 1 100 1 100 1 100 0.99 Type I restriction enzyme M subunit\n"
+    )
+
+    hmmsearch_hits = parse_domtblout(
+        hmmsearch_domtbl,
+        1e-5,
+        source="tigrfams",
+        program="hmmsearch",
+    )
+    assert hmmsearch_hits["protein123"][0].model_description == ""
+    assert hmmsearch_hits["protein123"][0].sequence_description == (
+        "Type I restriction enzyme M subunit"
+    )
+
+
+def test_parse_domtblout_uses_model_fields_for_each_program(tmp_path: Path) -> None:
+    hmmscan_domtbl = tmp_path / "hmmscan.domtblout"
+    hmmscan_domtbl.write_text(
+        "PfamTarget PF99999.7 100 protein_query - 300 1e-30 200.0 0.0 1 1 "
+        "1e-40 1e-40 200.0 0.0 1 100 1 100 1 100 0.99 hmmscan target desc\n"
+    )
+    hmmscan_hit = parse_domtblout(hmmscan_domtbl, 1e-5, source="pfam")["protein_query"][0]
+    assert hmmscan_hit.model_name == "PfamTarget"
+    assert hmmscan_hit.model_acc == "PF99999"
+    assert hmmscan_hit.model_description == "hmmscan target desc"
+
+    hmmsearch_domtbl = tmp_path / "hmmsearch.domtblout"
+    hmmsearch_domtbl.write_text(
+        "sequence_target - 300 QueryHmm TIGR99999.3 100 1e-30 200.0 0.0 1 1 "
+        "1e-40 1e-40 200.0 0.0 1 100 1 100 1 100 0.99 hmmsearch target desc\n"
+    )
+    hmmsearch_hit = parse_domtblout(
+        hmmsearch_domtbl,
+        1e-5,
+        source="tigrfams",
+        program="hmmsearch",
+    )["sequence_target"][0]
+    assert hmmsearch_hit.model_name == "QueryHmm"
+    assert hmmsearch_hit.model_acc == "TIGR99999"
+    assert hmmsearch_hit.model_description == ""
+    assert hmmsearch_hit.sequence_description == "hmmsearch target desc"

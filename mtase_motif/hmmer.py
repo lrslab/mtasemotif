@@ -11,6 +11,9 @@ class DomainHit:
     model_acc: str
     model_name: str
     i_evalue: float
+    description: str = ""
+    model_description: str = ""
+    sequence_description: str = ""
 
 
 def parse_domtblout(
@@ -29,15 +32,20 @@ def parse_domtblout(
         fields = raw.split(maxsplit=22)
         if len(fields) < 22:
             continue
+        target_description = fields[22] if len(fields) > 22 else ""
 
         if program == "hmmscan":
             model_name = fields[0]
             model_acc_raw = fields[1]
             query_id = fields[3]
+            model_description = target_description
+            sequence_description = ""
         elif program == "hmmsearch":
             model_name = fields[3]
             model_acc_raw = fields[4]
             query_id = fields[0]
+            model_description = ""
+            sequence_description = target_description
         else:
             raise ValueError(f"Unsupported HMMER domtbl program: {program}")
         try:
@@ -53,6 +61,14 @@ def parse_domtblout(
             else model_acc_raw
         )
         hits_by_query.setdefault(query_id, []).append(
-            DomainHit(source=source, model_acc=model_acc, model_name=model_name, i_evalue=i_eval)
+            DomainHit(
+                source=source,
+                model_acc=model_acc,
+                model_name=model_name,
+                i_evalue=i_eval,
+                description=target_description,
+                model_description=model_description,
+                sequence_description=sequence_description,
+            )
         )
     return hits_by_query

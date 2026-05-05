@@ -33,6 +33,18 @@ def test_pfam_provider_fetch_remote_subset(monkeypatch, tmp_path: Path) -> None:
         "PF00145": _gzip_text(
             "HMMER3/f [3.3.2 | Nov 2020]\nNAME  DNA_methylase\nACC   PF00145.18\n//\n"
         ),
+        "PF02384": _gzip_text(
+            "HMMER3/f [3.3.2 | Nov 2020]\nNAME  N6_Mtase\nACC   PF02384.9\n//\n"
+        ),
+        "PF12161": _gzip_text(
+            "HMMER3/f [3.3.2 | Nov 2020]\nNAME  HsdM_N\nACC   PF12161.2\n//\n"
+        ),
+        "PF01420": _gzip_text(
+            "HMMER3/f [3.3.2 | Nov 2020]\nNAME  Methylase_S\nACC   PF01420.23\n//\n"
+        ),
+        "PF04313": _gzip_text(
+            "HMMER3/f [3.3.2 | Nov 2020]\nNAME  HSDR_N\nACC   PF04313.17\n//\n"
+        ),
     }
 
     def fake_urlopen(req):
@@ -54,8 +66,12 @@ def test_pfam_provider_fetch_remote_subset(monkeypatch, tmp_path: Path) -> None:
     assert subset.exists()
     assert "PF01555.25" in text
     assert "PF00145.18" in text
-    assert pm.version == "PF01555.25,PF00145.18"
-    assert len(pm.urls) == 2
+    assert "PF02384.9" in text
+    assert "PF12161.2" in text
+    assert "PF01420.23" in text
+    assert "PF04313.17" in text
+    assert pm.version == "PF01555.25,PF00145.18,PF02384.9,PF12161.2,PF01420.23,PF04313.17"
+    assert len(pm.urls) == 6
     assert pm.notes is not None and "InterPro API" in pm.notes
 
 

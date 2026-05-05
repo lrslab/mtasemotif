@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,7 +14,15 @@ from mtase_motif.hmmer import DomainHit, parse_domtblout
 from mtase_motif.util import MtaseMotifError
 
 
-MTASE_CATALYTIC_PFAMS = {"PF01555", "PF00145"}
+C5_MTASE_PFAMS = {"PF00145"}
+N4_N6_MTASE_PFAMS = {"PF01555"}
+TYPE_I_M_CORE_PFAMS = {"PF02384"}
+TYPE_I_M_SUPPORT_PFAMS = {"PF12161"}
+MTASE_CANDIDATE_PFAMS = C5_MTASE_PFAMS | N4_N6_MTASE_PFAMS | TYPE_I_M_CORE_PFAMS
+MTASE_CATALYTIC_PFAMS = MTASE_CANDIDATE_PFAMS
+TYPE_I_M_TIGRFAMS = {"TIGR00497"}
+TYPE_I_S_PFAMS = {"PF01420"}
+TYPE_I_R_PFAMS = {"PF04313"}
 NEIGHBOR_WINDOW_BP = 10_000
 REBASE_DAM_RESCUE_IDS = {
     "M.EcoKDam",
@@ -52,7 +61,11 @@ class GeneCoord:
 @dataclass(frozen=True)
 class RoleFlags:
     has_mtase: bool
+    has_n4_n6_mtase_pfam: bool
     has_type_i_m: bool
+    has_type_i_m_core_pfam: bool
+    has_type_i_m_support_pfam: bool
+    has_type_iig: bool
     has_type_i_s: bool
     has_type_i_r: bool
     has_type_iii_mod: bool
@@ -166,6 +179,7 @@ def build_candidates(
                 window_bp=NEIGHBOR_WINDOW_BP,
             )
 
+        type_hint = classify_type_hint(best=best, flags=flags, neighborhood=neighborhood)
         rows.append(
             {
                 "candidate_id": query_id,
@@ -176,8 +190,12 @@ def build_candidates(
                         for h in hits_sorted[:max_domains]
                     ]
                 ),
-                "type_hint": classify_type_hint(best=best, flags=flags, neighborhood=neighborhood),
-                "methylation_hint": methylation_hint_for(best=best, flags=flags),
+                "type_hint": type_hint,
+                "methylation_hint": methylation_hint_for(
+                    best=best,
+                    flags=flags,
+                    type_hint=type_hint,
+                ),
                 "neighborhood_features": neighborhood_features_text(
                     flags,
                     neighborhood,
@@ -251,17 +269,13 @@ def _merge_hits(
 
 
 def choose_best_mtase_hit(hits_sorted: list[DomainHit]) -> Optional[DomainHit]:
-    catalytic = [h for h in hits_sorted if h.source == "pfam" and h.model_acc in MTASE_CATALYTIC_PFAMS]
+    catalytic = [h for h in hits_sorted if _is_candidate_pfam_mtase_hit(h)]
     if catalytic:
         return catalytic[0]
 
-    tigr_mtase = [h for h in hits_sorted if h.source == "tigrfams" and _is_tigr_mtase_hit(h)]
-    if tigr_mtase:
-        return tigr_mtase[0]
-
-    other_mtase = [h for h in hits_sorted if _is_methyltransferase_hit(h)]
-    if other_mtase:
-        return other_mtase[0]
+    candidate_mtase = [h for h in hits_sorted if _is_candidate_mtase_hit(h)]
+    if candidate_mtase:
+        return candidate_mtase[0]
     return None
 
 
@@ -412,28 +426,21 @@ def confidence_from_named_rebase_rescue(hit: RescueHit) -> float:
 def infer_role_flags(hits: list[DomainHit]) -> RoleFlags:
     text_parts = [_hit_text(h) for h in hits]
     all_text = " || ".join(text_parts)
-    has_mtase = any(_is_methyltransferase_hit(h) for h in hits)
+    has_mtase = any(_is_candidate_mtase_hit(h) for h in hits)
+    has_n4_n6_mtase_pfam = any(_is_n4_n6_mtase_pfam_hit(h) for h in hits)
+    has_type_i_m_core_pfam = any(_is_type_i_m_core_pfam_hit(h) for h in hits)
+    has_type_i_m_support_pfam = any(_is_type_i_m_support_pfam_hit(h) for h in hits)
+    has_type_iig = any(_is_type_iig_hit(h) for h in hits)
 
-    has_type_i_m = _has_any(
-        all_text,
-        ("hsdm", "type i methyltransferase", "type i m subunit", "m subunit"),
-    ) and "type iii" not in all_text
-    has_type_i_s = _has_any(
-        all_text,
-        ("hsds", "type i specificity", "specificity subunit", "type i s subunit"),
+    has_type_i_m = not has_type_iig and (
+        any(_is_type_i_m_hit(h) for h in hits)
+        or (has_type_i_m_core_pfam and has_type_i_m_support_pfam)
+        or (has_n4_n6_mtase_pfam and has_type_i_m_support_pfam)
     )
-    has_type_i_r = _has_any(
-        all_text,
-        ("hsdr", "type i restriction", "restriction subunit"),
-    )
-    has_type_iii_mod = _has_any(
-        all_text,
-        ("type iii methyltransferase", "type iii mod", "mod subunit"),
-    )
-    has_type_iii_res = _has_any(
-        all_text,
-        ("type iii restriction", "type iii res", "res subunit"),
-    )
+    has_type_i_s = any(_is_type_i_s_hit(h) for h in hits)
+    has_type_i_r = any(_is_type_i_r_hit(h) for h in hits)
+    has_type_iii_mod = any(_is_type_iii_mod_hit(h) for h in hits)
+    has_type_iii_res = any(_is_type_iii_res_hit(h) for h in hits)
     has_dam_like = _has_any(
         all_text,
         (" dam", "dam ", "dna adenine methylase", "adenine methyltransferase"),
@@ -446,7 +453,11 @@ def infer_role_flags(hits: list[DomainHit]) -> RoleFlags:
 
     return RoleFlags(
         has_mtase=has_mtase,
+        has_n4_n6_mtase_pfam=has_n4_n6_mtase_pfam,
         has_type_i_m=has_type_i_m,
+        has_type_i_m_core_pfam=has_type_i_m_core_pfam,
+        has_type_i_m_support_pfam=has_type_i_m_support_pfam,
+        has_type_iig=has_type_iig,
         has_type_i_s=has_type_i_s,
         has_type_i_r=has_type_i_r,
         has_type_iii_mod=has_type_iii_mod,
@@ -516,7 +527,24 @@ def gene_distance(a: GeneCoord, b: GeneCoord) -> int:
 
 
 def classify_type_hint(*, best: DomainHit, flags: RoleFlags, neighborhood: NeighborhoodSummary) -> str:
-    if (flags.has_type_i_m or "hsdm" in _hit_text(best)) and neighborhood.has_type_i_s and neighborhood.has_type_i_r:
+    if not flags.has_type_iig and (flags.has_type_i_m or _is_type_i_m_hit(best)):
+        return "type_I_like"
+    if (
+        not flags.has_type_iig
+        and flags.has_type_i_m_core_pfam
+        and not flags.has_likely_rease
+        and (flags.has_type_i_m_support_pfam or neighborhood.has_type_i_s or neighborhood.has_type_i_r)
+    ):
+        return "type_I_like"
+    if (
+        not flags.has_type_iig
+        and flags.has_n4_n6_mtase_pfam
+        and not flags.has_likely_rease
+        and (
+            flags.has_type_i_m_support_pfam
+            or (neighborhood.has_type_i_s and neighborhood.has_type_i_r)
+        )
+    ):
         return "type_I_like"
     if flags.has_type_iii_mod and neighborhood.has_type_iii_res:
         return "type_III_like"
@@ -524,7 +552,7 @@ def classify_type_hint(*, best: DomainHit, flags: RoleFlags, neighborhood: Neigh
         return "orphan_like_dam_dcm"
     if neighborhood.has_likely_rease:
         return "type_II_rm_like"
-    if best.source == "pfam" and best.model_acc in MTASE_CATALYTIC_PFAMS:
+    if _is_candidate_pfam_mtase_hit(best):
         return "type_II_or_orphan_like"
     if flags.has_mtase:
         return "mtase_like"
@@ -542,6 +570,12 @@ def neighborhood_features_text(
         features.append("coord_source=unavailable")
     if flags.has_type_i_m:
         features.append("cand_typeI_M")
+    if flags.has_type_i_m_core_pfam:
+        features.append("cand_typeI_M_core_pfam")
+    if flags.has_type_i_m_support_pfam:
+        features.append("cand_typeI_M_support_pfam")
+    if flags.has_type_iig:
+        features.append("cand_typeIIG")
     if flags.has_type_iii_mod:
         features.append("cand_typeIII_Mod")
     if flags.has_dam_like:
@@ -571,11 +605,16 @@ def neighborhood_features_text(
     return ";".join(features)
 
 
-def methylation_hint_for(*, best: DomainHit, flags: RoleFlags) -> str:
+def methylation_hint_for(*, best: DomainHit, flags: RoleFlags, type_hint: str = "") -> str:
+    if type_hint == "type_I_like" and flags.has_n4_n6_mtase_pfam:
+        return "m6A"
+    if flags.has_type_i_m or _is_type_i_m_hit(best) or _is_type_i_m_core_pfam_hit(best):
+        return "m6A"
+
     if best.source == "pfam":
-        if best.model_acc == "PF00145":
+        if _model_acc_in(best, C5_MTASE_PFAMS):
             return "m5C"
-        if best.model_acc == "PF01555":
+        if _model_acc_in(best, N4_N6_MTASE_PFAMS):
             return "m6A/m4C"
         return "unknown"
 
@@ -638,26 +677,128 @@ def _prodigal_protein_id(*, seqid: str, gene_id: str) -> Optional[str]:
     return f"{seqid}_{suffix}"
 
 
+def _is_candidate_mtase_hit(hit: DomainHit) -> bool:
+    if _is_candidate_pfam_mtase_hit(hit):
+        return True
+    if hit.source == "tigrfams":
+        return _is_tigr_mtase_hit(hit)
+    return False
+
+
+def _is_candidate_pfam_mtase_hit(hit: DomainHit) -> bool:
+    return hit.source == "pfam" and _model_acc_in(hit, MTASE_CANDIDATE_PFAMS)
+
+
 def _is_tigr_mtase_hit(hit: DomainHit) -> bool:
     text = _hit_text(hit)
     if _is_likely_rease_hit(hit):
         return False
-    if _has_any(text, ("hsdm", "dam", "dcm", "type iii mod")):
+    if _is_type_i_m_hit(hit) or _is_type_iii_mod_hit(hit):
         return True
-    return _has_any(text, ("methyltransferase", "methylase", "mod subunit"))
+    return _has_dna_or_rm_mtase_text(text)
 
 
 def _is_methyltransferase_hit(hit: DomainHit) -> bool:
-    if hit.source == "pfam" and hit.model_acc in MTASE_CATALYTIC_PFAMS:
+    return _is_candidate_mtase_hit(hit)
+
+
+def _is_type_i_m_hit(hit: DomainHit) -> bool:
+    text = _hit_text(hit)
+    if _model_acc_in(hit, TYPE_I_S_PFAMS | TYPE_I_R_PFAMS):
+        return False
+    if _has_any(text, ("hsds", "specificity subunit", "specificity domain")):
+        return False
+    if _has_any(text, ("hsdr", "r protein", "r subunit")):
+        return False
+    if _model_acc_in(hit, TYPE_I_M_TIGRFAMS):
         return True
-    return _is_tigr_mtase_hit(hit)
+    if _is_type_iig_text(text) or "type iii" in text:
+        return False
+    if "hsdm" in text:
+        return True
+    if not _has_type_i_token(text):
+        return False
+    return _has_any(
+        text,
+        (
+            "methyltransferase",
+            "methylase",
+            "m subunit",
+            "modification subunit",
+            "modification methyltransferase",
+        ),
+    )
+
+
+def _has_type_i_token(text: str) -> bool:
+    return bool(re.search(r"\btype\s+i\b", text)) and not _is_type_iig_text(text)
+
+
+def _is_type_iig_text(text: str) -> bool:
+    return bool(re.search(r"\btype\s*(?:iig|ii\s*g)\b", text))
+
+
+def _is_type_iig_hit(hit: DomainHit) -> bool:
+    return _is_type_iig_text(_hit_text(hit))
+
+
+def _is_n4_n6_mtase_pfam_hit(hit: DomainHit) -> bool:
+    return hit.source == "pfam" and _model_acc_in(hit, N4_N6_MTASE_PFAMS)
+
+
+def _is_type_i_m_core_pfam_hit(hit: DomainHit) -> bool:
+    return hit.source == "pfam" and _model_acc_in(hit, TYPE_I_M_CORE_PFAMS)
+
+
+def _is_type_i_m_support_pfam_hit(hit: DomainHit) -> bool:
+    return hit.source == "pfam" and _model_acc_in(hit, TYPE_I_M_SUPPORT_PFAMS)
+
+
+def _is_type_i_s_hit(hit: DomainHit) -> bool:
+    text = _hit_text(hit)
+    if _is_type_i_m_hit(hit) or _is_type_i_r_hit(hit):
+        return False
+    return (
+        _model_acc_in(hit, TYPE_I_S_PFAMS)
+        or "hsds" in text
+        or (_has_type_i_token(text) and _has_any(text, ("specificity", "s subunit")))
+    )
+
+
+def _is_type_i_r_hit(hit: DomainHit) -> bool:
+    text = _hit_text(hit)
+    if _is_type_i_m_hit(hit):
+        return False
+    return (
+        _model_acc_in(hit, TYPE_I_R_PFAMS)
+        or "hsdr" in text
+        or (
+            _has_type_i_token(text)
+            and _has_any(text, ("restriction subunit", "restriction enzyme r", "r subunit"))
+        )
+    )
+
+
+def _is_type_iii_mod_hit(hit: DomainHit) -> bool:
+    text = _hit_text(hit)
+    return _has_any(
+        text,
+        ("type iii methyltransferase", "type iii mod", "type iii modification subunit"),
+    )
+
+
+def _is_type_iii_res_hit(hit: DomainHit) -> bool:
+    text = _hit_text(hit)
+    return _has_any(text, ("type iii restriction", "type iii res", "type iii res subunit"))
 
 
 def _is_likely_rease_hit(hit: DomainHit) -> bool:
     text = _hit_text(hit)
+    if _is_type_i_m_hit(hit):
+        return False
     if "methyltransferase" in text or "methylase" in text:
         return False
-    if _has_any(text, ("hsdr", "type iii res", "res subunit")):
+    if _is_type_i_r_hit(hit) or _is_type_iii_res_hit(hit):
         return True
     if _has_any(text, ("restriction endonuclease", "restriction enzyme", "restriction subunit")):
         return True
@@ -667,13 +808,55 @@ def _is_likely_rease_hit(hit: DomainHit) -> bool:
 
 
 def _hit_text(hit: DomainHit) -> str:
-    text = f"{hit.model_name} {hit.model_acc}".lower()
+    text = f"{hit.model_name} {hit.model_acc} {hit.model_description}".lower()
     text = text.replace("_", " ").replace("-", " ").replace("/", " ")
     return " ".join(text.split())
 
 
+def _has_dna_or_rm_mtase_text(text: str) -> bool:
+    if _has_word(text, "dam") or _has_word(text, "dcm") or _has_word(text, "hsdm"):
+        return True
+    return _has_any(
+        text,
+        (
+            "dna methyltransferase",
+            "dna methylase",
+            "adenine methyltransferase",
+            "adenine methylase",
+            "cytosine methyltransferase",
+            "cytosine methylase",
+            "n 6 methyltransferase",
+            "n 6 methylase",
+            "n 6 dna methyltransferase",
+            "n 6 dna methylase",
+            "n 4 methyltransferase",
+            "n 4 methylase",
+            "restriction modification methyltransferase",
+            "restriction modification methylase",
+            "restriction modification system methyltransferase",
+            "type i modification methylase",
+            "type i modification methyltransferase",
+            "type iii mod",
+            "type iii modification subunit",
+        ),
+    )
+
+
 def _has_any(text: str, needles: tuple[str, ...]) -> bool:
     return any(needle in text for needle in needles)
+
+
+def _has_word(text: str, word: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(word)}\b", text))
+
+
+def _model_acc_in(hit: DomainHit, accessions: set[str]) -> bool:
+    normalized = {_base_acc(hit.model_acc), _base_acc(hit.model_name)}
+    return bool(normalized & accessions)
+
+
+def _base_acc(acc: str) -> str:
+    return acc.split(".", 1)[0].upper()
 
 
 def confidence_from_evalue(evalue: float) -> float:

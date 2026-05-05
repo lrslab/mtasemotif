@@ -23,6 +23,7 @@ prune _db_test_*
 prune _rebase_src_*
 prune .tmp_db*
 prune .tmp_run*
+include CHANGELOG.md
 recursive-exclude * __pycache__
 global-exclude *.py[cod]
 global-exclude .DS_Store

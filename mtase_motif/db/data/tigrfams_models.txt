@@ -2,9 +2,13 @@
 # Regex selectors use the `re:` prefix and match NAME/ACC/DESC.
 re:\bdna\b.*\bmethyltransferase\b
 re:\bmethylase\b
+re:\bTIGR00497\b
 re:\bhsdm\b
 re:\bhsds\b
 re:\bhsdr\b
 re:\bdam\b
 re:\bdcm\b
-re:\bmod\b
+re:\btype[ _-]*i\b.*\bm subunit\b
+re:\btype[ _-]*i\b.*\bmethyl
+re:\btype[ _-]*iii\b.*\bmod\b
+re:\btype[ _-]*iii\b.*\bmodification subunit\b

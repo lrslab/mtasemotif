@@ -30,7 +30,8 @@ class TigrfamsProvider(Provider):
         if source is None:
             raise MtaseMotifError(
                 "tigrfams fetch is not implemented for remote downloads yet.\n"
-                "Use --source to point at a local TIGRFAMs HMM install."
+                "Use --source to point at a TIGRFAMs HMM file or a directory containing "
+                "TIGRFAMs.hmm(.gz), TIGRFAMs_15.0_HMM.LIB(.gz), or *.HMM.LIB(.gz)."
             )
         source = source.expanduser().resolve()
         if not source.exists():
@@ -117,7 +118,10 @@ def _resolve_tigrfams_source(source: Path) -> Path:
             matches = sorted(source.glob(pattern))
             if matches:
                 return matches[-1]
-        raise MtaseMotifError(f"tigrfams --source dir missing TIGRFAMs HMM file: {source}")
+        raise MtaseMotifError(
+            f"tigrfams --source dir missing TIGRFAMs HMM file: {source}\n"
+            "Expected one of: TIGRFAMs.hmm(.gz), TIGRFAMs_15.0_HMM.LIB(.gz), or *.HMM.LIB(.gz)."
+        )
     raise MtaseMotifError(f"tigrfams --source must be a file or dir: {source}")
 
 
