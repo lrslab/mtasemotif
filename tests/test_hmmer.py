@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from mtase_motif.hmmer import parse_domtblout
+from mtase_motif.util import MtaseMotifError
 
 
 def _domtbl_line(model_name: str, model_acc: str, query: str, ievalue: float) -> str:
@@ -133,3 +136,69 @@ def test_parse_domtblout_uses_model_fields_for_each_program(tmp_path: Path) -> N
     assert hmmsearch_hit.model_acc == "TIGR99999"
     assert hmmsearch_hit.model_description == ""
     assert hmmsearch_hit.sequence_description == "hmmsearch target desc"
+
+
+def test_parse_domtblout_missing_file_is_not_silently_treated_as_no_hits(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing.domtblout"
+
+    with pytest.raises(MtaseMotifError, match="domtblout file does not exist"):
+        parse_domtblout(missing, 1e-5, source="pfam")
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("not a HMMER domtblout row\n", "expected at least 22 fields"),
+        (
+            _domtbl_line("N6_N4_Mtase", "PF01555.1", "gene1", 1e-50).replace(
+                "1e-50 1e-50", "1e-50 not-a-number"
+            ),
+            "Malformed HMMER i-Evalue",
+        ),
+        (
+            _domtbl_line("N6_N4_Mtase", "PF01555.1", "gene1", 1e-50).replace(
+                "1e-50 1e-50", "1e-50 nan"
+            ),
+            "Malformed HMMER i-Evalue",
+        ),
+    ],
+)
+def test_parse_domtblout_rejects_corrupt_rows(
+    tmp_path: Path,
+    text: str,
+    message: str,
+) -> None:
+    domtbl = tmp_path / "corrupt.domtblout"
+    domtbl.write_text(text)
+
+    with pytest.raises(MtaseMotifError, match=message):
+        parse_domtblout(domtbl, 1e-5, source="pfam")
+
+
+@pytest.mark.parametrize("threshold", [-1.0, float("nan"), float("inf")])
+def test_parse_domtblout_rejects_invalid_threshold(tmp_path: Path, threshold: float) -> None:
+    domtbl = tmp_path / "hits.domtblout"
+    domtbl.write_text("")
+
+    with pytest.raises(ValueError, match="e-value threshold"):
+        parse_domtblout(domtbl, threshold, source="pfam")
+
+
+def test_parse_domtblout_validates_program_even_for_an_empty_file(tmp_path: Path) -> None:
+    domtbl = tmp_path / "hits.domtblout"
+    domtbl.write_text("")
+
+    with pytest.raises(ValueError, match="Unsupported HMMER domtbl program"):
+        parse_domtblout(domtbl, 1e-5, source="pfam", program="invalid")  # type: ignore[arg-type]
+
+
+def test_parse_domtblout_accepts_whitespace_before_comments(tmp_path: Path) -> None:
+    domtbl = tmp_path / "hits.domtblout"
+    domtbl.write_text(
+        "   # comment\n"
+        + _domtbl_line("N6_N4_Mtase", "PF01555.1", "gene1", 1e-50)
+    )
+
+    assert list(parse_domtblout(domtbl, 1e-5, source="pfam")) == ["gene1"]

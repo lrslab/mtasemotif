@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -8,17 +9,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from mtase_motif.config import MOTIF_THRESHOLD_PROFILES
 from mtase_motif.methylation import methylation_labels, normalize_methylation
+from mtase_motif.methylation_support import (
+    MethylationSupport,
+    SupportKey,
+    build_support_index,
+    choose_candidate_rescue_support,
+    load_methylation_support,
+    update_confidence_from_methylation_support,
+    validate_motif_support,
+    validation_fields,
+)
 from mtase_motif.motifs import (
     canonicalize_iupac_orientation,
-    classify_iupac_motif,
-    infer_mod_position,
+    is_informative_iupac,
     normalize_iupac,
-    reverse_complement_iupac,
     write_meme_pwm,
 )
-from mtase_motif.structure_motif import foldseek as structure_foldseek
-from mtase_motif.structure_motif import template_panel as structure_template_panel
+from mtase_motif.result_schema import (
+    MOTIF_RESULT_DERIVED_COLS,
+    MOTIF_SEMANTIC_COLS,
+    candidate_field,
+    derive_motif_semantics,
+    write_tsv,
+)
 from mtase_motif.util import MtaseMotifError
 
 
@@ -32,11 +47,10 @@ CALL_COLS = [
     "hit_tcov",
     "motif_iupac",
     "methylation",
-    "mod_position",
-    "motif_class",
-    "motif_canonical_iupac",
-    "motif_reverse_complement_iupac",
-    "assignment_state",
+    "methylation_raw",
+    "methylation_source",
+    "methylation_conflict",
+    *MOTIF_SEMANTIC_COLS,
     "confidence",
     "method",
     "related_candidate_id",
@@ -64,6 +78,7 @@ CALL_COLS = [
     "hint_qcov",
     "hint_tcov",
     "degraded_features",
+    *MOTIF_RESULT_DERIVED_COLS,
 ]
 
 ASSIGNMENT_COLS = [
@@ -72,21 +87,36 @@ ASSIGNMENT_COLS = [
     "assignment_role",
     "assignment_rank",
     "motif_iupac",
-    "methylation",
-    "mod_position",
-    "motif_class",
     "motif_canonical_iupac",
     "motif_reverse_complement_iupac",
-    "confidence",
-    "method",
-    "hit_id",
-    "related_candidate_id",
+    "motif_class",
+    "methylation",
+    "mod_position",
+    "mod_position_source",
+    "methylation_raw",
+    "methylation_source",
+    "methylation_conflict",
+    "methylation_conflict_detail",
+    "motif_confidence",
+    "assignment_method",
+    "reference_id",
+    "reference_evalue",
+    "reference_bits",
+    "reference_pident_pct",
+    "reference_qcov_pct",
+    "reference_tcov_pct",
+    "source_candidate_id",
     "transfer_source_id",
+    "warnings",
 ]
 
 
 log = logging.getLogger(__name__)
 _WARNED_FEATURES: set[str] = set()
+DEFAULT_THRESHOLDS = MOTIF_THRESHOLD_PROFILES["balanced"]
+TYPE_I_PRIMARY_MIN_PIDENT = 99.9
+TYPE_I_PRIMARY_MIN_QCOV = 99.0
+TYPE_I_PRIMARY_MIN_TCOV = 99.0
 
 
 @dataclass(frozen=True)
@@ -100,6 +130,16 @@ class Hit:
 
 
 @dataclass(frozen=True)
+class EnzymeMotifEntry:
+    enzyme_id: str
+    motif_iupac: str
+    methylation: str
+    methylation_raw: str = ""
+    methylation_source: str = ""
+    methylation_conflict: str = ""
+
+
+@dataclass(frozen=True)
 class ProteinMapEntry:
     protein_id: str
     enzyme_id: str
@@ -107,6 +147,9 @@ class ProteinMapEntry:
     motif_iupac: str
     methylation: str
     mapping_method: str
+    methylation_raw: str = ""
+    methylation_source: str = ""
+    methylation_conflict: str = ""
 
 
 @dataclass(frozen=True)
@@ -134,6 +177,9 @@ class ResolvedHit:
     motif_iupac: str
     methylation: str
     method: str
+    methylation_raw: str = ""
+    methylation_source: str = ""
+    methylation_conflict: str = ""
 
 
 @dataclass(frozen=True)
@@ -193,6 +239,37 @@ class CandidateFamilyHit:
 
 
 @dataclass(frozen=True)
+class TypeISpecificityMotif:
+    specificity_candidate_id: str
+    resolved: ResolvedHit
+    confidence: str
+
+
+def motif_equivalence_key(motif_iupac: str, methylation: str) -> tuple[str, str]:
+    return (
+        canonicalize_iupac_orientation(normalize_iupac(motif_iupac)),
+        normalize_methylation(methylation),
+    )
+
+
+def is_redundant_submotif(
+    motif_iupac: str,
+    methylation: str,
+    reference_motif_iupac: str,
+    reference_methylation: str,
+) -> bool:
+    motif_norm, motif_methylation = motif_equivalence_key(motif_iupac, methylation)
+    reference_norm, reference_methylation_norm = motif_equivalence_key(
+        reference_motif_iupac, reference_methylation
+    )
+    if not motif_norm or not reference_norm or motif_methylation != reference_methylation_norm:
+        return False
+    if motif_norm == reference_norm:
+        return True
+    return len(motif_norm) < len(reference_norm) and motif_norm in reference_norm
+
+
+@dataclass(frozen=True)
 class PairwiseHit:
     query_id: str
     subject_id: str
@@ -214,32 +291,36 @@ def infer_motifs(
     consensus_out: Optional[Path] = None,
     pwm_out: Optional[Path] = None,
     candidate_proteins: Optional[Path] = None,
+    artifacts_dir: Optional[Path] = None,
+    locus_search_tsv: Optional[Path] = None,
     protein_map_tsv: Optional[Path] = None,
     cluster_labels_tsv: Optional[Path] = None,
     rebase_proteins: Optional[Path] = None,
     rebase_motif_proteins: Optional[Path] = None,
-    foldseek_hits_tsv: Optional[Path] = None,
-    foldseek_labels_tsv: Optional[Path] = None,
-    max_evalue: float = 1e-5,
-    min_pident: float = 30.0,
-    min_qcov: float = 50.0,
-    min_tcov: float = 50.0,
-    mmcif_mirror_dir: Optional[Path] = None,
-    mmcif_cache_dir: Optional[Path] = None,
-    mmcif_download: bool = False,
-    template_top_hits: int = 3,
-    template_min_alntmscore: float = 0.5,
-    panel_kmin: int = 6,
-    panel_kmax: int = 8,
-    panel_size: int = 25,
-) -> list[tuple[dict[str, str], Optional[structure_template_panel.TemplatePanelMotif]]]:
+    methylation_support_tsv: Optional[Path] = None,
+    methylation_rescue_unresolved: bool = False,
+    max_evalue: float = DEFAULT_THRESHOLDS.max_evalue,
+    min_pident: float = DEFAULT_THRESHOLDS.min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.min_tcov,
+    related_min_pident: float = DEFAULT_THRESHOLDS.related_min_pident,
+    related_min_qcov: float = DEFAULT_THRESHOLDS.related_min_qcov,
+    related_min_tcov: float = DEFAULT_THRESHOLDS.related_min_tcov,
+    family_transfer_max_evalue: float = DEFAULT_THRESHOLDS.family_transfer_max_evalue,
+    family_transfer_min_pident: float = DEFAULT_THRESHOLDS.family_transfer_min_pident,
+    family_transfer_min_qcov: float = DEFAULT_THRESHOLDS.family_transfer_min_qcov,
+    family_transfer_min_tcov: float = DEFAULT_THRESHOLDS.family_transfer_min_tcov,
+    family_transfer_min_support: int = DEFAULT_THRESHOLDS.family_transfer_min_support,
+    family_hint_max_evalue: float = DEFAULT_THRESHOLDS.family_hint_max_evalue,
+    family_hint_min_bits: float = DEFAULT_THRESHOLDS.family_hint_min_bits,
+    family_hint_min_pident: float = DEFAULT_THRESHOLDS.family_hint_min_pident,
+    family_hint_min_qcov: float = DEFAULT_THRESHOLDS.family_hint_min_qcov,
+    family_hint_min_tcov: float = DEFAULT_THRESHOLDS.family_hint_min_tcov,
+) -> list[dict[str, str]]:
     candidate_mode = bool(candidate_id)
     if candidate_mode and (consensus_out is None or pwm_out is None):
         raise MtaseMotifError("candidate mode requires both consensus_out and pwm_out")
     out_calls.parent.mkdir(parents=True, exist_ok=True)
-    if mmcif_cache_dir is None:
-        mmcif_cache_dir = out_calls.parent / "work" / "structures" / "mmcif"
-
     candidate_rows = load_candidate_rows(candidates_tsv)
     all_candidate_ids = list(candidate_rows)
     if candidate_mode and candidate_id not in candidate_rows:
@@ -254,6 +335,15 @@ def infer_motifs(
     analysis_candidate_ids = all_candidate_ids if (not candidate_mode or related_transfer_possible) else target_candidate_ids
 
     hits_by_query = load_hits(search_tsv, selected_queries=set(analysis_candidate_ids))
+    type_i_specificity_ids = type_i_specificity_partner_ids_for_rows(
+        candidate_rows,
+        candidate_ids=analysis_candidate_ids,
+    )
+    locus_hits_by_query = (
+        load_hits(locus_search_tsv, selected_queries=type_i_specificity_ids)
+        if locus_search_tsv is not None and type_i_specificity_ids
+        else {}
+    )
     enzyme_to_motif = load_enzyme_motifs(enzymes_tsv)
     protein_to_motif = load_rebase_protein_map(protein_map_tsv)
     rebase_cluster_labels = load_rebase_cluster_labels(cluster_labels_tsv)
@@ -267,49 +357,47 @@ def infer_motifs(
         candidate_proteins,
         selected_ids=None if related_transfer_possible or not candidate_mode else set(target_candidate_ids),
     )
-    if foldseek_hits_tsv is not None:
-        foldseek_hits_by_query = structure_foldseek.load_foldseek_hits(foldseek_hits_tsv)
-    else:
-        foldseek_hits_by_query = {}
-    if foldseek_labels_tsv is not None:
-        foldseek_labels = structure_foldseek.load_foldseek_labels(foldseek_labels_tsv)
-    else:
-        foldseek_labels = {}
+    methylation_support = build_support_index(load_methylation_support(methylation_support_tsv))
+    methylation_support_provided = methylation_support_tsv is not None
 
-    results_by_id: dict[str, tuple[dict[str, str], Optional[structure_template_panel.TemplatePanelMotif]]] = {}
+    results_by_id: dict[str, dict[str, str]] = {}
     for current_candidate_id in analysis_candidate_ids:
-        row, panel = build_candidate_call(
+        row = build_candidate_call(
             current_candidate_id,
             candidate_row=candidate_rows.get(current_candidate_id, {}),
             hits_by_query=hits_by_query,
+            locus_hits_by_query=locus_hits_by_query,
             enzyme_to_motif=enzyme_to_motif,
             protein_to_motif=protein_to_motif,
             rebase_cluster_labels=rebase_cluster_labels,
             rebase_target_sequences=rebase_target_sequences,
             rebase_motif_proteins=rebase_motif_proteins,
             blastp_exe=blastp,
-            foldseek_hits_by_query=foldseek_hits_by_query,
-            foldseek_labels=foldseek_labels,
             max_evalue=max_evalue,
             min_pident=min_pident,
             min_qcov=min_qcov,
             min_tcov=min_tcov,
-            mmcif_mirror_dir=mmcif_mirror_dir,
-            mmcif_cache_dir=mmcif_cache_dir,
-            mmcif_download=mmcif_download,
-            template_top_hits=template_top_hits,
-            template_min_alntmscore=template_min_alntmscore,
-            panel_kmin=panel_kmin,
-            panel_kmax=panel_kmax,
-            panel_size=panel_size,
+            family_transfer_max_evalue=family_transfer_max_evalue,
+            family_transfer_min_pident=family_transfer_min_pident,
+            family_transfer_min_qcov=family_transfer_min_qcov,
+            family_transfer_min_tcov=family_transfer_min_tcov,
+            family_transfer_min_support=family_transfer_min_support,
+            family_hint_max_evalue=family_hint_max_evalue,
+            family_hint_min_bits=family_hint_min_bits,
+            family_hint_min_pident=family_hint_min_pident,
+            family_hint_min_qcov=family_hint_min_qcov,
+            family_hint_min_tcov=family_hint_min_tcov,
         )
-        results_by_id[current_candidate_id] = (row, panel)
+        results_by_id[current_candidate_id] = row
 
     annotate_related_candidate_calls(
         results_by_id,
         candidate_sequences,
         blastp_exe=blastp,
         target_ids=set(target_candidate_ids),
+        min_pident=related_min_pident,
+        min_qcov=related_min_qcov,
+        min_tcov=related_min_tcov,
     )
     promote_related_candidate_calls(
         results_by_id,
@@ -318,10 +406,10 @@ def infer_motifs(
     )
 
     if candidate_mode and candidate_proteins is not None and blastp is None and len(all_candidate_ids) > 1:
-        row_and_panel = results_by_id.get(candidate_id)
-        if row_and_panel is not None and not normalize_iupac(row_and_panel[0].get("motif_iupac", "")):
+        row = results_by_id.get(candidate_id)
+        if row is not None and not normalize_iupac(row.get("motif_iupac", "")):
             _append_degraded_feature(
-                row_and_panel[0], "candidate_homology_transfer_skipped_blastp_missing"
+                row, "candidate_homology_transfer_skipped_blastp_missing"
             )
             _log_warning_once(
                 "candidate_related_blastp_missing",
@@ -330,32 +418,38 @@ def infer_motifs(
             )
 
     results = [results_by_id[cid] for cid in target_candidate_ids if cid in results_by_id]
-    for row, _panel in results:
+    for row in results:
+        if methylation_rescue_unresolved:
+            rescue_unresolved_from_methylation_support(row, methylation_support)
+        apply_methylation_support(
+            row,
+            methylation_support,
+            support_provided=methylation_support_provided,
+        )
         finalize_call_row(row)
-    write_call_rows(out_calls, [row for row, _panel in results])
+        apply_architecture_agreement(row, candidate_rows.get(row.get("candidate_id", ""), {}))
+    write_call_rows(out_calls, results)
     if assignment_out is not None:
-        write_assignment_rows(assignment_out, [row for row, _panel in results])
+        write_assignment_rows(assignment_out, results)
 
     if candidate_mode:
         if results:
             write_candidate_outputs(
                 candidate_id,
-                results[0][0],
-                results[0][1],
+                results[0],
                 consensus_out,
                 pwm_out,
             )
         else:
             write_empty_outputs(candidate_id, consensus_out, pwm_out)
     else:
-        out_dir = out_calls.parent
-        for row, panel in results:
+        out_dir = artifacts_dir or out_calls.parent
+        for row in results:
             current_candidate_id = row["candidate_id"]
             candidate_dir = out_dir / current_candidate_id / "motif"
             write_candidate_outputs(
                 current_candidate_id,
                 row,
-                panel,
                 candidate_dir / "consensus.txt",
                 candidate_dir / "pwm.meme",
             )
@@ -367,30 +461,30 @@ def build_candidate_call(
     *,
     candidate_row: dict[str, str],
     hits_by_query: dict[str, list[Hit]],
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    locus_hits_by_query: dict[str, list[Hit]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
     rebase_cluster_labels: dict[str, RebaseClusterEntry],
     rebase_target_sequences: dict[str, str],
     rebase_motif_proteins: Optional[Path],
     blastp_exe: Optional[str],
-    foldseek_hits_by_query: dict[str, list[structure_foldseek.FoldseekHit]],
-    foldseek_labels: dict[str, tuple[str, str]],
     max_evalue: float,
     min_pident: float,
     min_qcov: float,
     min_tcov: float,
-    mmcif_mirror_dir: Optional[Path],
-    mmcif_cache_dir: Path,
-    mmcif_download: bool,
-    template_top_hits: int,
-    template_min_alntmscore: float,
-    panel_kmin: int,
-    panel_kmax: int,
-    panel_size: int,
-) -> tuple[dict[str, str], Optional[structure_template_panel.TemplatePanelMotif]]:
+    family_transfer_max_evalue: float,
+    family_transfer_min_pident: float,
+    family_transfer_min_qcov: float,
+    family_transfer_min_tcov: float,
+    family_transfer_min_support: int,
+    family_hint_max_evalue: float,
+    family_hint_min_bits: float,
+    family_hint_min_pident: float,
+    family_hint_min_qcov: float,
+    family_hint_min_tcov: float,
+) -> dict[str, str]:
     method = "no_motif"
     confidence = ""
-    panel = None
     degraded_features: list[str] = []
 
     passing_hits = choose_passing_hits(
@@ -432,6 +526,48 @@ def build_candidate_call(
     hint_tcov = ""
     motif_iupac = ""
     methylation = ""
+    methylation_raw = ""
+    methylation_source = ""
+    methylation_conflict = ""
+
+    def set_primary_methylation_metadata(resolved: ResolvedHit) -> None:
+        nonlocal methylation_raw, methylation_source, methylation_conflict
+        methylation_raw = resolved.methylation_raw
+        methylation_source = resolved.methylation_source
+        methylation_conflict = resolved.methylation_conflict
+
+    def defer_type_i_rebase_motif(resolved: ResolvedHit) -> None:
+        nonlocal method, hint_motif_iupac, hint_methylation, hint_confidence, hint_method
+        nonlocal hint_hit_id, hint_evalue, hint_bits, hint_pident, hint_qcov, hint_tcov
+        method = "rebase_type_i_homology_ambiguous"
+        hint_motif_iupac = resolved.motif_iupac
+        hint_methylation = normalize_methylation(resolved.methylation)
+        hint_confidence = _lower_confidence(confidence_label(resolved.hit))
+        hint_method = "rebase_type_i_homology_hint"
+        hint_hit_id = resolved.hit.target
+        hint_evalue = f"{resolved.hit.evalue:g}"
+        hint_bits = f"{resolved.hit.bits:g}"
+        hint_pident = f"{resolved.hit.pident:g}"
+        hint_qcov = f"{resolved.hit.qcov:g}"
+        hint_tcov = f"{resolved.hit.tcov:g}"
+        degraded_features.append("type_i_rebase_motif_ambiguous")
+
+    def preserve_primary_as_type_i_hint() -> None:
+        nonlocal hint_motif_iupac, hint_methylation, hint_confidence, hint_method
+        nonlocal hint_hit_id, hint_evalue, hint_bits, hint_pident, hint_qcov, hint_tcov
+        if not motif_iupac or hint_motif_iupac:
+            return
+        hint_motif_iupac = motif_iupac
+        hint_methylation = normalize_methylation(methylation)
+        hint_confidence = _lower_confidence(confidence) or confidence
+        hint_method = f"{method}_type_i_homology_hint" if method else "type_i_homology_hint"
+        hint_hit_id = hit_id
+        hint_evalue = hit_evalue
+        hint_bits = hit_bits
+        hint_pident = hit_pident
+        hint_qcov = hit_qcov
+        hint_tcov = hit_tcov
+        degraded_features.append("type_i_rebase_motif_ambiguous")
 
     resolved_hits: list[ResolvedHit] = []
     for passing_hit in passing_hits:
@@ -450,24 +586,43 @@ def build_candidate_call(
             protein_to_motif=protein_to_motif,
         )
         if resolved_best is not None:
-            motif_iupac = resolved_best.motif_iupac
-            methylation = normalize_methylation(resolved_best.methylation)
-            confidence = confidence_label(hit)
-            method = resolved_best.method
+            if type_i_rebase_primary_is_ambiguous(candidate_row, resolved_best.hit):
+                defer_type_i_rebase_motif(resolved_best)
+            else:
+                motif_iupac = resolved_best.motif_iupac
+                methylation = normalize_methylation(resolved_best.methylation)
+                set_primary_methylation_metadata(resolved_best)
+                confidence = confidence_label(hit)
+                method = (
+                    "rebase_direct_candidate"
+                    if candidate_has_rebase_source(candidate_row)
+                    else resolved_best.method
+                )
         else:
             consensus = choose_consensus_hit(resolved_hits)
-            if consensus is not None:
-                hit = consensus.hit
+            resolved_alternative = consensus or choose_best_resolved_hit(resolved_hits)
+            if resolved_alternative is not None:
+                hit = resolved_alternative.hit
                 hit_id = hit.target
                 hit_evalue = f"{hit.evalue:g}"
                 hit_bits = f"{hit.bits:g}"
                 hit_pident = f"{hit.pident:g}"
                 hit_qcov = f"{hit.qcov:g}"
                 hit_tcov = f"{hit.tcov:g}"
-                motif_iupac = consensus.motif_iupac
-                methylation = normalize_methylation(consensus.methylation)
-                confidence = confidence_label(hit)
-                method = "rebase_consensus"
+                if type_i_rebase_primary_is_ambiguous(candidate_row, resolved_alternative.hit):
+                    defer_type_i_rebase_motif(resolved_alternative)
+                else:
+                    motif_iupac = resolved_alternative.motif_iupac
+                    methylation = normalize_methylation(resolved_alternative.methylation)
+                    set_primary_methylation_metadata(resolved_alternative)
+                    confidence = confidence_label(hit)
+                    method = (
+                        "rebase_consensus"
+                        if consensus is not None
+                        else resolved_alternative.method
+                    )
+                    if consensus is None:
+                        degraded_features.append("higher_ranked_rebase_hit_unmapped")
             else:
                 cluster_rescue = infer_rebase_cluster_transfer(
                     passing_hits,
@@ -484,6 +639,7 @@ def build_candidate_call(
                     hit_tcov = _format_optional_float(cluster_rescue.entry.best_tcov)
                     motif_iupac = cluster_rescue.entry.motif_iupac
                     methylation = normalize_methylation(cluster_rescue.entry.methylation)
+                    methylation_source = "rebase_cluster_labels" if methylation else ""
                     confidence = cluster_rescue.entry.confidence
                     method = "rebase_cluster_transfer"
                     transfer_source_id = cluster_rescue.source_hit.target
@@ -508,6 +664,11 @@ def build_candidate_call(
                             rebase_target_sequences=rebase_target_sequences,
                             rebase_motif_proteins=rebase_motif_proteins,
                             blastp_exe=blastp_exe,
+                            max_evalue=family_transfer_max_evalue,
+                            min_pident=family_transfer_min_pident,
+                            min_qcov=family_transfer_min_qcov,
+                            min_tcov=family_transfer_min_tcov,
+                            min_support=family_transfer_min_support,
                         )
                         if rescue is not None:
                             hit_id = rescue.mapped_subject_id
@@ -518,6 +679,13 @@ def build_candidate_call(
                             hit_tcov = f"{rescue.tcov:g}"
                             motif_iupac = rescue.motif_iupac
                             methylation = normalize_methylation(rescue.methylation)
+                            rescue_entry = protein_to_motif.get(rescue.mapped_subject_id)
+                            if rescue_entry is not None:
+                                methylation_raw = rescue_entry.methylation_raw
+                                methylation_source = rescue_entry.methylation_source
+                                methylation_conflict = rescue_entry.methylation_conflict
+                            elif methylation:
+                                methylation_source = "rebase_family_label"
                             confidence = confidence_from_rebase_family_rescue(rescue)
                             method = "rebase_family_transfer"
                             transfer_source_id = rescue.source_hit.target
@@ -529,49 +697,40 @@ def build_candidate_call(
                         else:
                             method = "rebase_hit_unmapped"
 
-    if not motif_iupac and foldseek_hits_by_query and foldseek_labels:
-        foldseek_hit = structure_foldseek.choose_best_foldseek_hit(
-            foldseek_hits_by_query.get(candidate_id, []),
-            min_alntmscore=template_min_alntmscore,
-        )
-        if foldseek_hit is not None:
-            label = foldseek_labels.get(foldseek_hit.target)
-            if label is not None and candidate_accepts_transferred_motif(candidate_row, label[1]):
-                motif_iupac, methylation = label
-                motif_iupac = normalize_iupac(motif_iupac)
-                methylation = normalize_methylation(methylation)
-                hit_id = foldseek_hit.target
-                hit_evalue = f"{foldseek_hit.evalue:g}"
-                hit_bits = f"{foldseek_hit.bits:g}"
-                hit_pident = ""
-                hit_qcov = ""
-                hit_tcov = ""
-                confidence = structure_foldseek.confidence_from_tmscore(foldseek_hit.alntmscore)
-                method = "foldseek_structure"
-
-    if not motif_iupac and foldseek_hits_by_query:
-        panel = structure_template_panel.infer_template_panel_motif(
-            foldseek_hits_by_query.get(candidate_id, []),
-            mmcif_mirror_dir=mmcif_mirror_dir,
-            mmcif_cache_dir=mmcif_cache_dir,
-            allow_download=mmcif_download,
-            top_hits=template_top_hits,
-            min_alntmscore=template_min_alntmscore,
-            kmin=panel_kmin,
-            kmax=panel_kmax,
-            panel_size=panel_size,
-        )
-        if panel is not None:
-            motif_iupac = panel.motif_iupac
-            methylation = ""
-            hit_id = panel.best_target
-            hit_evalue = f"{panel.best_evalue:g}"
-            hit_bits = f"{panel.best_bits:g}"
-            hit_pident = ""
-            hit_qcov = ""
-            hit_tcov = ""
-            confidence = panel.confidence
-            method = "foldseek_template_panel"
+    specificity_motif = infer_type_i_specificity_motif(
+        candidate_row,
+        locus_hits_by_query=locus_hits_by_query,
+        enzyme_to_motif=enzyme_to_motif,
+        protein_to_motif=protein_to_motif,
+        max_evalue=family_hint_max_evalue,
+        min_bits=family_hint_min_bits,
+        min_pident=family_hint_min_pident,
+        min_qcov=family_hint_min_qcov,
+        min_tcov=family_hint_min_tcov,
+    )
+    if specificity_motif is not None and (
+        not motif_iupac
+        or (hit is not None and type_i_rebase_primary_is_ambiguous(candidate_row, hit))
+    ):
+        preserve_primary_as_type_i_hint()
+        specificity_hit = specificity_motif.resolved.hit
+        hit_id = specificity_hit.target
+        hit_evalue = f"{specificity_hit.evalue:g}"
+        hit_bits = f"{specificity_hit.bits:g}"
+        hit_pident = f"{specificity_hit.pident:g}"
+        hit_qcov = f"{specificity_hit.qcov:g}"
+        hit_tcov = f"{specificity_hit.tcov:g}"
+        motif_iupac = specificity_motif.resolved.motif_iupac
+        methylation = normalize_methylation(specificity_motif.resolved.methylation)
+        set_primary_methylation_metadata(specificity_motif.resolved)
+        confidence = specificity_motif.confidence
+        method = "type_i_specificity_subunit"
+        transfer_source_id = specificity_motif.specificity_candidate_id
+        transfer_source_evalue = hit_evalue
+        transfer_source_bits = hit_bits
+        transfer_source_pident = hit_pident
+        transfer_source_qcov = hit_qcov
+        transfer_source_tcov = hit_tcov
 
     if not motif_iupac:
         if blastp_exe is None and can_attempt_rebase_family_search:
@@ -589,18 +748,27 @@ def build_candidate_call(
                 rebase_target_sequences=rebase_target_sequences,
                 rebase_motif_proteins=rebase_motif_proteins,
                 blastp_exe=blastp_exe,
+                max_evalue=family_hint_max_evalue,
+                min_bits=family_hint_min_bits,
+                min_pident=family_hint_min_pident,
+                min_qcov=family_hint_min_qcov,
+                min_tcov=family_hint_min_tcov,
             )
             if hint is not None:
-                hint_motif_iupac = hint.motif_iupac
-                hint_methylation = normalize_methylation(hint.methylation)
-                hint_confidence = confidence_from_rebase_hint(hint)
-                hint_method = "rebase_family_hint"
-                hint_hit_id = hint.mapped_subject_id
-                hint_evalue = f"{hint.evalue:g}"
-                hint_bits = f"{hint.bits:g}"
-                hint_pident = f"{hint.pident:g}"
-                hint_qcov = f"{hint.qcov:g}"
-                hint_tcov = f"{hint.tcov:g}"
+                if not hint_motif_iupac:
+                    hint_motif_iupac = hint.motif_iupac
+                    hint_methylation = normalize_methylation(hint.methylation)
+                    hint_confidence = confidence_from_rebase_hint(hint)
+                    hint_method = "rebase_family_hint"
+                    hint_hit_id = hint.mapped_subject_id
+                    hint_evalue = f"{hint.evalue:g}"
+                    hint_bits = f"{hint.bits:g}"
+                    hint_pident = f"{hint.pident:g}"
+                    hint_qcov = f"{hint.qcov:g}"
+                    hint_tcov = f"{hint.tcov:g}"
+
+    if methylation_conflict:
+        degraded_features.append("methylation_metadata_conflict")
 
     row = {
         "candidate_id": candidate_id,
@@ -612,7 +780,11 @@ def build_candidate_call(
         "hit_tcov": hit_tcov,
         "motif_iupac": motif_iupac,
         "methylation": methylation,
+        "methylation_raw": methylation_raw,
+        "methylation_source": methylation_source,
+        "methylation_conflict": methylation_conflict,
         "mod_position": "",
+        "mod_position_source": "",
         "motif_class": "",
         "motif_canonical_iupac": "",
         "motif_reverse_complement_iupac": "",
@@ -645,22 +817,25 @@ def build_candidate_call(
         "hint_tcov": hint_tcov,
         "degraded_features": ";".join(dict.fromkeys(degraded_features)),
     }
-    return row, panel
+    return row
 
 
 def annotate_related_candidate_calls(
-    results_by_id: dict[str, tuple[dict[str, str], Optional[structure_template_panel.TemplatePanelMotif]]],
+    results_by_id: dict[str, dict[str, str]],
     candidate_sequences: dict[str, str],
     *,
     blastp_exe: Optional[str] = None,
     target_ids: Optional[set[str]] = None,
+    min_pident: float = DEFAULT_THRESHOLDS.related_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.related_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.related_min_tcov,
 ) -> None:
     if not results_by_id or not candidate_sequences:
         return
 
     resolved_rows = {
         candidate_id: row
-        for candidate_id, (row, _panel) in results_by_id.items()
+        for candidate_id, row in results_by_id.items()
         if normalize_iupac(row.get("motif_iupac", ""))
     }
     if not resolved_rows:
@@ -669,7 +844,7 @@ def annotate_related_candidate_calls(
     selected_ids = set(results_by_id) if target_ids is None else {cid for cid in target_ids if cid in results_by_id}
     unresolved_queries: dict[str, str] = {}
     for candidate_id in selected_ids:
-        row, _panel = results_by_id[candidate_id]
+        row = results_by_id[candidate_id]
         if normalize_iupac(row.get("motif_iupac", "")):
             continue
         query_seq = candidate_sequences.get(candidate_id, "")
@@ -696,7 +871,7 @@ def annotate_related_candidate_calls(
             len(unresolved_queries),
         )
         for candidate_id in unresolved_queries:
-            row, _panel = results_by_id[candidate_id]
+            row = results_by_id[candidate_id]
             _append_degraded_feature(row, "candidate_homology_transfer_skipped_blastp_missing")
         return
 
@@ -710,10 +885,13 @@ def annotate_related_candidate_calls(
             candidate_id,
             related_hits=query_hits,
             resolved_rows=resolved_rows,
+            min_pident=min_pident,
+            min_qcov=min_qcov,
+            min_tcov=min_tcov,
         )
         if best is None:
             continue
-        row, _panel = results_by_id[candidate_id]
+        row = results_by_id[candidate_id]
         row["related_candidate_id"] = best.candidate_id
         row["related_motif_iupac"] = best.motif_iupac
         row["related_methylation"] = best.methylation
@@ -725,7 +903,7 @@ def annotate_related_candidate_calls(
 
 
 def promote_related_candidate_calls(
-    results_by_id: dict[str, tuple[dict[str, str], Optional[structure_template_panel.TemplatePanelMotif]]],
+    results_by_id: dict[str, dict[str, str]],
     *,
     candidate_rows: dict[str, dict[str, str]],
     target_ids: Optional[set[str]] = None,
@@ -735,7 +913,7 @@ def promote_related_candidate_calls(
 
     selected_ids = set(results_by_id) if target_ids is None else {cid for cid in target_ids if cid in results_by_id}
     for candidate_id in selected_ids:
-        row, _panel = results_by_id[candidate_id]
+        row = results_by_id[candidate_id]
         if normalize_iupac(row.get("motif_iupac", "")):
             continue
 
@@ -750,6 +928,13 @@ def promote_related_candidate_calls(
 
         row["motif_iupac"] = related_motif
         row["methylation"] = normalize_methylation(related_methylation)
+        row["methylation_raw"] = ""
+        row["methylation_source"] = (
+            f"candidate_homology_transfer:{row.get('related_candidate_id', '')}"
+            if row["methylation"]
+            else ""
+        )
+        row["methylation_conflict"] = ""
         row["confidence"] = row.get("related_confidence", "") or "low"
         row["method"] = "candidate_homology_transfer"
 
@@ -759,6 +944,9 @@ def choose_best_related_candidate(
     *,
     related_hits: list[PairwiseHit],
     resolved_rows: dict[str, dict[str, str]],
+    min_pident: float = DEFAULT_THRESHOLDS.related_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.related_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.related_min_tcov,
 ) -> Optional[CandidateFamilyHit]:
     best: Optional[CandidateFamilyHit] = None
     for pairwise in related_hits:
@@ -768,7 +956,7 @@ def choose_best_related_candidate(
         resolved_row = resolved_rows.get(resolved_id)
         if resolved_row is None:
             continue
-        if pairwise.pident < 60.0 or pairwise.qcov < 80.0 or pairwise.tcov < 80.0:
+        if pairwise.pident < min_pident or pairwise.qcov < min_qcov or pairwise.tcov < min_tcov:
             continue
         related = CandidateFamilyHit(
             candidate_id=resolved_id,
@@ -882,6 +1070,197 @@ def candidate_accepts_transferred_motif(candidate_row: dict[str, str], related_m
     return bool(candidate_labels & related_labels)
 
 
+def infer_type_i_specificity_motif(
+    candidate_row: dict[str, str],
+    *,
+    locus_hits_by_query: dict[str, list[Hit]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
+    protein_to_motif: dict[str, ProteinMapEntry],
+    max_evalue: float,
+    min_bits: float,
+    min_pident: float,
+    min_qcov: float,
+    min_tcov: float,
+) -> Optional[TypeISpecificityMotif]:
+    if not candidate_is_type_i_m_locus(candidate_row):
+        return None
+
+    resolved_hits: list[tuple[str, ResolvedHit]] = []
+    for specificity_candidate_id in type_i_specificity_partner_ids(candidate_row):
+        partner_hits = choose_passing_hits(
+            _best_hits_by_target(locus_hits_by_query.get(specificity_candidate_id, [])),
+            max_evalue=max_evalue,
+            min_pident=min_pident,
+            min_qcov=min_qcov,
+            min_tcov=min_tcov,
+        )
+        for hit in partner_hits:
+            if hit.bits < min_bits or not is_type_i_specificity_target(hit.target):
+                continue
+            resolved = resolve_hit_motif(
+                hit,
+                enzyme_to_motif=enzyme_to_motif,
+                protein_to_motif=protein_to_motif,
+            )
+            if resolved is None:
+                continue
+            if not candidate_accepts_transferred_motif(candidate_row, resolved.methylation):
+                continue
+            resolved_hits.append((specificity_candidate_id, resolved))
+
+    if not resolved_hits:
+        return None
+
+    specificity_candidate_id, resolved = sorted(
+        resolved_hits,
+        key=lambda item: (
+            item[1].hit.evalue,
+            -item[1].hit.bits,
+            -item[1].hit.pident,
+            -item[1].hit.qcov,
+            -item[1].hit.tcov,
+            item[0],
+            item[1].hit.target,
+        ),
+    )[0]
+    best_single = TypeISpecificityMotif(
+        specificity_candidate_id=specificity_candidate_id,
+        resolved=resolved,
+        confidence=confidence_from_type_i_specificity(resolved.hit),
+    )
+    consensus = choose_type_i_specificity_consensus(resolved_hits)
+    if consensus is not None and max_cluster_confidence_score(
+        consensus.confidence
+    ) >= max_cluster_confidence_score(best_single.confidence):
+        return consensus
+
+    return best_single
+
+
+def choose_type_i_specificity_consensus(
+    resolved_hits: list[tuple[str, ResolvedHit]],
+) -> Optional[TypeISpecificityMotif]:
+    groups: dict[tuple[str, str], list[tuple[str, ResolvedHit]]] = {}
+    for specificity_candidate_id, resolved in resolved_hits:
+        key = motif_equivalence_key(resolved.motif_iupac, resolved.methylation)
+        groups.setdefault(key, []).append((specificity_candidate_id, resolved))
+
+    ranked = sorted(
+        groups.items(),
+        key=lambda item: (
+            -len(item[1]),
+            -sum(resolved.hit.bits for _partner_id, resolved in item[1]),
+            item[0][0],
+            item[0][1],
+        ),
+    )
+    if not ranked or len(ranked[0][1]) < 2:
+        return None
+
+    best_key, best_hits = ranked[0]
+    specificity_candidate_id, representative = sorted(
+        best_hits,
+        key=lambda item: (
+            item[1].hit.evalue,
+            -item[1].hit.bits,
+            -item[1].hit.pident,
+            -item[1].hit.qcov,
+            -item[1].hit.tcov,
+            item[0],
+            item[1].hit.target,
+        ),
+    )[0]
+    return TypeISpecificityMotif(
+        specificity_candidate_id=specificity_candidate_id,
+        resolved=ResolvedHit(
+            hit=representative.hit,
+            motif_iupac=best_key[0],
+            methylation=best_key[1],
+            method="type_i_specificity_consensus",
+        ),
+        confidence=confidence_from_type_i_specificity(representative.hit),
+    )
+
+
+def type_i_specificity_partner_ids_for_rows(
+    candidate_rows: dict[str, dict[str, str]],
+    *,
+    candidate_ids: list[str],
+) -> set[str]:
+    partner_ids: set[str] = set()
+    for candidate_id in candidate_ids:
+        partner_ids.update(type_i_specificity_partner_ids(candidate_rows.get(candidate_id, {})))
+    return partner_ids
+
+
+def type_i_specificity_partner_ids(candidate_row: dict[str, str]) -> list[str]:
+    if not candidate_is_type_i_m_locus(candidate_row):
+        return []
+    partner_ids: list[str] = []
+    for feature in candidate_row.get("neighborhood_features", "").split(";"):
+        key, sep, value = feature.partition("=")
+        if sep and key.strip() == "near_typeI_S":
+            for partner_id in value.split(","):
+                partner_id = partner_id.strip()
+                if partner_id and partner_id not in partner_ids:
+                    partner_ids.append(partner_id)
+    return partner_ids
+
+
+def is_type_i_specificity_target(target_id: str) -> bool:
+    prefix = target_id.split(".", 1)[0]
+    return prefix == "S" or (prefix.startswith("S") and prefix[1:].isdigit())
+
+
+def confidence_from_type_i_specificity(hit: Hit) -> str:
+    if hit.evalue <= 1e-80 and hit.pident >= 85.0 and hit.qcov >= 90.0 and hit.tcov >= 70.0:
+        return "high"
+    if hit.evalue <= 1e-20 and hit.pident >= 35.0 and hit.qcov >= 70.0 and hit.tcov >= 30.0:
+        return "medium"
+    return "low"
+
+
+def _best_hits_by_target(hits: list[Hit]) -> list[Hit]:
+    best_by_target: dict[str, Hit] = {}
+    for hit in hits:
+        current = best_by_target.get(hit.target)
+        if current is None or (hit.evalue, -hit.bits, -hit.pident, -hit.qcov, -hit.tcov) < (
+            current.evalue,
+            -current.bits,
+            -current.pident,
+            -current.qcov,
+            -current.tcov,
+        ):
+            best_by_target[hit.target] = hit
+    return list(best_by_target.values())
+
+
+def candidate_has_rebase_source(candidate_row: dict[str, str]) -> bool:
+    sources = {source.strip() for source in candidate_row.get("candidate_sources", "").split(";")}
+    if "rebase" in sources:
+        return True
+    combo = candidate_row.get("source_combo", "")
+    return combo == "rebase_only" or "rebase" in combo.split("+")
+
+
+def type_i_rebase_primary_is_ambiguous(candidate_row: dict[str, str], hit: Hit) -> bool:
+    if not candidate_is_type_i_m_locus(candidate_row):
+        return False
+    return (
+        hit.pident < TYPE_I_PRIMARY_MIN_PIDENT
+        or hit.qcov < TYPE_I_PRIMARY_MIN_QCOV
+        or hit.tcov < TYPE_I_PRIMARY_MIN_TCOV
+    )
+
+
+def candidate_is_type_i_m_locus(candidate_row: dict[str, str]) -> bool:
+    type_hint = candidate_field(candidate_row, "candidate_type_hint").lower()
+    if "type_i_like" in type_hint:
+        return True
+    features = {feature.strip() for feature in candidate_row.get("neighborhood_features", "").split(";")}
+    return "cand_typeI_M" in features
+
+
 def _append_degraded_feature(row: dict[str, str], feature: str) -> None:
     current = [item for item in row.get("degraded_features", "").split(";") if item]
     if feature not in current:
@@ -921,6 +1300,126 @@ def infer_assignment_state(row: dict[str, str]) -> str:
     return "unresolved"
 
 
+def rescue_unresolved_from_methylation_support(
+    row: dict[str, str], support_index: dict[SupportKey, MethylationSupport]
+) -> None:
+    if normalize_iupac(row.get("motif_iupac", "")):
+        return
+    support = choose_candidate_rescue_support(row.get("candidate_id", ""), support_index)
+    if support is None:
+        return
+    row["motif_iupac"] = support.motif_iupac
+    row["methylation"] = support.methylation
+    row["methylation_raw"] = ""
+    row["methylation_source"] = "methylation_support" if support.methylation else ""
+    row["methylation_conflict"] = ""
+    row["mod_position"] = support.mod_position
+    row["mod_position_source"] = "methylation_support" if support.mod_position else ""
+    row["confidence"] = "low"
+    row["method"] = "methylation_support_rescue"
+
+
+def apply_methylation_support(
+    row: dict[str, str],
+    support_index: dict[SupportKey, MethylationSupport],
+    *,
+    support_provided: bool = False,
+) -> None:
+    motif_iupac = normalize_iupac(row.get("motif_iupac", ""))
+    methylation = normalize_methylation(row.get("methylation", ""))
+    semantics = derive_motif_semantics(
+        motif_iupac,
+        methylation,
+        methylation_raw=row.get("methylation_raw", ""),
+        methylation_source=row.get("methylation_source", ""),
+        mod_position=row.get("mod_position", ""),
+        mod_position_source=row.get("mod_position_source", ""),
+    )
+    mod_position = semantics["mod_position"]
+
+    validation = validate_motif_support(
+        candidate_id=row.get("candidate_id", ""),
+        motif_iupac=motif_iupac,
+        methylation=methylation,
+        mod_position=mod_position,
+        support_index=support_index,
+        support_provided=support_provided,
+    )
+    row.update(validation_fields(validation))
+    row["confidence_before_methylation"] = ""
+    row["methylation_confidence_update"] = ""
+
+    if not motif_iupac:
+        return
+
+    confidence = row.get("confidence", "")
+    updated_confidence, confidence_update = update_confidence_from_methylation_support(
+        confidence, validation.state
+    )
+    row["confidence"] = updated_confidence
+    if confidence_update:
+        row["confidence_before_methylation"] = confidence
+        row["methylation_confidence_update"] = confidence_update
+    if validation.state == "contradicted":
+        _append_degraded_feature(row, "methylation_support_contradiction")
+
+
+def apply_architecture_agreement(row: dict[str, str], candidate_row: dict[str, str]) -> None:
+    agreement, score = motif_architecture_agreement(
+        candidate_field(candidate_row, "candidate_type_hint"),
+        row.get("motif_class", ""),
+    )
+    row["motif_architecture_agreement"] = agreement
+    row["motif_architecture_score"] = f"{score:.3f}" if score is not None else ""
+    row["confidence_before_architecture"] = ""
+    row["architecture_confidence_update"] = ""
+
+    if agreement != "inconsistent":
+        return
+
+    confidence = row.get("confidence", "")
+    updated_confidence = _lower_confidence(confidence)
+    row["confidence"] = updated_confidence
+    if updated_confidence != confidence:
+        row["confidence_before_architecture"] = confidence
+        row["architecture_confidence_update"] = "downgraded"
+    else:
+        row["architecture_confidence_update"] = "unchanged"
+    _append_degraded_feature(row, "motif_architecture_inconsistent")
+
+
+def motif_architecture_agreement(type_hint: str, motif_class: str) -> tuple[str, Optional[float]]:
+    type_value = (type_hint or "").lower()
+    motif_value = (motif_class or "").lower()
+    if not type_value or not motif_value:
+        return "not_applicable", None
+    if "type_iii" in type_value:
+        if motif_value in {"bipartite", "non_palindromic"}:
+            return "consistent", 1.0
+        return "weak", 0.5
+    if "type_ii_or_orphan" in type_value:
+        if motif_value == "palindromic":
+            return "consistent", 1.0
+        return "weak", 0.5
+    if "type_ii" in type_value:
+        if motif_value == "palindromic":
+            return "consistent", 1.0
+        return "inconsistent", 0.0
+    if "type_i" in type_value:
+        if motif_value in {"bipartite", "non_palindromic"}:
+            return "consistent", 1.0
+        return "weak", 0.5
+    return "not_applicable", None
+
+
+def _lower_confidence(confidence: str) -> str:
+    if confidence == "high":
+        return "medium"
+    if confidence == "medium":
+        return "low"
+    return confidence
+
+
 def finalize_call_row(row: dict[str, str]) -> None:
     row["motif_iupac"] = normalize_iupac(row.get("motif_iupac", ""))
     row["methylation"] = normalize_methylation(row.get("methylation", ""))
@@ -931,16 +1430,21 @@ def finalize_call_row(row: dict[str, str]) -> None:
 
     motif_iupac = row["motif_iupac"]
     if motif_iupac:
-        row["motif_reverse_complement_iupac"] = reverse_complement_iupac(motif_iupac)
-        row["motif_canonical_iupac"] = canonicalize_iupac_orientation(motif_iupac)
-        row["motif_class"] = classify_iupac_motif(motif_iupac)
-        mod_position = infer_mod_position(motif_iupac, row.get("methylation", ""))
-        row["mod_position"] = str(mod_position) if mod_position is not None else ""
+        row.update(
+            derive_motif_semantics(
+                motif_iupac,
+                row.get("methylation", ""),
+                methylation_raw=row.get("methylation_raw", ""),
+                methylation_source=row.get("methylation_source", ""),
+                mod_position=row.get("mod_position", ""),
+                mod_position_source=row.get("mod_position_source", ""),
+            )
+        )
     else:
-        row["motif_reverse_complement_iupac"] = ""
-        row["motif_canonical_iupac"] = ""
-        row["motif_class"] = ""
-        row["mod_position"] = ""
+        row["methylation_raw"] = ""
+        row["methylation_source"] = ""
+        row["methylation_conflict"] = ""
+        row.update(derive_motif_semantics("", ""))
 
     row["assignment_state"] = infer_assignment_state(row)
 
@@ -953,31 +1457,60 @@ def _build_assignment_row(
     assignment_rank: int,
     motif_iupac: str,
     methylation: str,
+    methylation_raw: str = "",
+    methylation_source: str = "",
+    methylation_conflict: str = "",
+    mod_position: str = "",
+    mod_position_source: str = "",
     confidence: str,
     method: str,
     hit_id: str = "",
+    hit_evalue: str = "",
+    hit_bits: str = "",
+    hit_pident: str = "",
+    hit_qcov: str = "",
+    hit_tcov: str = "",
     related_candidate_id: str = "",
     transfer_source_id: str = "",
+    warnings: str = "",
 ) -> dict[str, str]:
     motif_norm = normalize_iupac(motif_iupac)
     methylation_norm = normalize_methylation(methylation)
-    mod_position = infer_mod_position(motif_norm, methylation_norm) if motif_norm else None
+    semantics = derive_motif_semantics(
+        motif_norm,
+        methylation_norm,
+        methylation_raw=methylation_raw,
+        methylation_source=methylation_source,
+        mod_position=mod_position,
+        mod_position_source=mod_position_source,
+    )
     return {
         "candidate_id": candidate_id,
         "assignment_state": assignment_state,
         "assignment_role": assignment_role,
         "assignment_rank": str(assignment_rank),
         "motif_iupac": motif_norm,
+        "motif_canonical_iupac": semantics["motif_canonical_iupac"],
+        "motif_reverse_complement_iupac": semantics["motif_reverse_complement_iupac"],
+        "motif_class": semantics["motif_class"],
         "methylation": methylation_norm,
-        "mod_position": str(mod_position) if mod_position is not None else "",
-        "motif_class": classify_iupac_motif(motif_norm),
-        "motif_canonical_iupac": canonicalize_iupac_orientation(motif_norm),
-        "motif_reverse_complement_iupac": reverse_complement_iupac(motif_norm) if motif_norm else "",
-        "confidence": confidence,
-        "method": method,
-        "hit_id": hit_id,
-        "related_candidate_id": related_candidate_id,
+        "mod_position": semantics["mod_position"],
+        "mod_position_source": semantics["mod_position_source"],
+        "motif_confidence": confidence,
+        "assignment_method": method,
+        "reference_id": hit_id,
+        "reference_evalue": hit_evalue,
+        "reference_bits": hit_bits,
+        "reference_pident_pct": hit_pident,
+        "reference_qcov_pct": hit_qcov,
+        "reference_tcov_pct": hit_tcov,
+        "source_candidate_id": related_candidate_id,
         "transfer_source_id": transfer_source_id,
+        "methylation_raw": methylation_raw,
+        "methylation_source": methylation_source,
+        "methylation_conflict": "true" if methylation_conflict else "false",
+        "methylation_conflict_detail": methylation_conflict,
+        "warnings": warnings,
     }
 
 
@@ -985,29 +1518,38 @@ def build_assignment_rows(row: dict[str, str]) -> list[dict[str, str]]:
     candidate_id = row.get("candidate_id", "")
     assignment_state = row.get("assignment_state", "") or infer_assignment_state(row)
     rows: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str, str, str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
 
     def add_assignment(
         *,
         assignment_role: str,
         motif_iupac: str,
         methylation: str,
+        methylation_raw: str = "",
+        methylation_source: str = "",
+        methylation_conflict: str = "",
+        mod_position: str = "",
+        mod_position_source: str = "",
         confidence: str,
         method: str,
         hit_id: str = "",
+        hit_evalue: str = "",
+        hit_bits: str = "",
+        hit_pident: str = "",
+        hit_qcov: str = "",
+        hit_tcov: str = "",
         related_candidate_id: str = "",
         transfer_source_id: str = "",
+        warnings: str = "",
     ) -> None:
         motif_norm = normalize_iupac(motif_iupac)
         if not motif_norm:
             return
+        motif_key, methylation_key = motif_equivalence_key(motif_norm, methylation)
         key = (
             assignment_role,
-            motif_norm,
-            normalize_methylation(methylation),
-            method,
-            hit_id,
-            related_candidate_id,
+            motif_key,
+            methylation_key,
         )
         if key in seen:
             return
@@ -1020,50 +1562,87 @@ def build_assignment_rows(row: dict[str, str]) -> list[dict[str, str]]:
                 assignment_rank=len(rows) + 1,
                 motif_iupac=motif_norm,
                 methylation=methylation,
+                methylation_raw=methylation_raw,
+                methylation_source=methylation_source,
+                methylation_conflict=methylation_conflict,
+                mod_position=mod_position,
+                mod_position_source=mod_position_source,
                 confidence=confidence,
                 method=method,
                 hit_id=hit_id,
+                hit_evalue=hit_evalue,
+                hit_bits=hit_bits,
+                hit_pident=hit_pident,
+                hit_qcov=hit_qcov,
+                hit_tcov=hit_tcov,
                 related_candidate_id=related_candidate_id,
                 transfer_source_id=transfer_source_id,
+                warnings=warnings,
             )
         )
 
     primary_motif = normalize_iupac(row.get("motif_iupac", ""))
     primary_methylation = normalize_methylation(row.get("methylation", ""))
+    primary_key = motif_equivalence_key(primary_motif, primary_methylation)
     if primary_motif:
         add_assignment(
             assignment_role="primary",
             motif_iupac=primary_motif,
             methylation=primary_methylation,
+            methylation_raw=row.get("methylation_raw", ""),
+            methylation_source=row.get("methylation_source", ""),
+            methylation_conflict=row.get("methylation_conflict", ""),
+            mod_position=row.get("mod_position", ""),
+            mod_position_source=row.get("mod_position_source", ""),
             confidence=row.get("confidence", ""),
             method=row.get("method", ""),
             hit_id=row.get("hit_id", ""),
+            hit_evalue=row.get("hit_evalue", ""),
+            hit_bits=row.get("hit_bits", ""),
+            hit_pident=row.get("hit_pident", ""),
+            hit_qcov=row.get("hit_qcov", ""),
+            hit_tcov=row.get("hit_tcov", ""),
             related_candidate_id=row.get("related_candidate_id", ""),
             transfer_source_id=row.get("transfer_source_id", ""),
+            warnings=row.get("degraded_features", ""),
         )
 
     related_motif = normalize_iupac(row.get("related_motif_iupac", ""))
     related_methylation = normalize_methylation(row.get("related_methylation", ""))
-    if related_motif and (related_motif, related_methylation) != (primary_motif, primary_methylation):
+    related_key = motif_equivalence_key(related_motif, related_methylation)
+    if related_motif and related_key != primary_key and not is_redundant_submotif(
+        related_motif, related_methylation, primary_motif, primary_methylation
+    ):
         add_assignment(
             assignment_role="alternate",
             motif_iupac=related_motif,
             methylation=related_methylation,
             confidence=row.get("related_confidence", ""),
             method=row.get("related_method", ""),
+            hit_pident=row.get("related_pident", ""),
+            hit_qcov=row.get("related_qcov", ""),
+            hit_tcov=row.get("related_tcov", ""),
             related_candidate_id=row.get("related_candidate_id", ""),
         )
 
     hint_motif = normalize_iupac(row.get("hint_motif_iupac", ""))
     hint_methylation = normalize_methylation(row.get("hint_methylation", ""))
-    if hint_motif and (hint_motif, hint_methylation) != (primary_motif, primary_methylation):
+    hint_key = motif_equivalence_key(hint_motif, hint_methylation)
+    if hint_motif and hint_key != primary_key and not is_redundant_submotif(
+        hint_motif, hint_methylation, primary_motif, primary_methylation
+    ):
         add_assignment(
-            assignment_role="alternate",
+            assignment_role="hint",
             motif_iupac=hint_motif,
             methylation=hint_methylation,
             confidence=row.get("hint_confidence", ""),
             method=row.get("hint_method", ""),
             hit_id=row.get("hint_hit_id", ""),
+            hit_evalue=row.get("hint_evalue", ""),
+            hit_bits=row.get("hint_bits", ""),
+            hit_pident=row.get("hint_pident", ""),
+            hit_qcov=row.get("hint_qcov", ""),
+            hit_tcov=row.get("hint_tcov", ""),
         )
 
     if rows:
@@ -1073,7 +1652,7 @@ def build_assignment_rows(row: dict[str, str]) -> list[dict[str, str]]:
         _build_assignment_row(
             candidate_id=candidate_id,
             assignment_state=assignment_state,
-            assignment_role="primary",
+            assignment_role="unresolved",
             assignment_rank=1,
             motif_iupac="",
             methylation="",
@@ -1082,40 +1661,29 @@ def build_assignment_rows(row: dict[str, str]) -> list[dict[str, str]]:
             hit_id=row.get("hit_id", ""),
             related_candidate_id=row.get("related_candidate_id", ""),
             transfer_source_id=row.get("transfer_source_id", ""),
+            warnings=row.get("degraded_features", ""),
         )
     ]
 
 
 def write_call_rows(path: Path, rows: list[dict[str, str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as handle:
-        handle.write("\t".join(CALL_COLS) + "\n")
-        for row in rows:
-            handle.write("\t".join(row.get(col, "") for col in CALL_COLS) + "\n")
+    write_tsv(path, CALL_COLS, rows)
 
 
 def write_assignment_rows(path: Path, rows: list[dict[str, str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     assignment_rows: list[dict[str, str]] = []
     for row in rows:
         assignment_rows.extend(build_assignment_rows(row))
-    with path.open("w") as handle:
-        handle.write("\t".join(ASSIGNMENT_COLS) + "\n")
-        for row in assignment_rows:
-            handle.write("\t".join(row.get(col, "") for col in ASSIGNMENT_COLS) + "\n")
+    write_tsv(path, ASSIGNMENT_COLS, assignment_rows)
 
 
 def write_candidate_outputs(
     candidate_id: str,
     row: dict[str, str],
-    panel: Optional[structure_template_panel.TemplatePanelMotif],
     consensus_path: Path,
     pwm_path: Path,
 ) -> None:
     motif_iupac = normalize_iupac(row.get("motif_iupac", ""))
-    if panel is not None and motif_iupac:
-        structure_template_panel.write_panel_outputs(consensus_path, pwm_path, candidate_id, panel)
-        return
     if motif_iupac:
         consensus_path.parent.mkdir(parents=True, exist_ok=True)
         consensus_path.write_text(motif_iupac + "\n")
@@ -1274,8 +1842,8 @@ def load_hits(path: Path, *, selected_queries: Optional[set[str]] = None) -> dic
     return hits
 
 
-def load_enzyme_motifs(path: Path) -> dict[str, tuple[str, str]]:
-    motif: dict[str, tuple[str, str]] = {}
+def load_enzyme_motifs(path: Path) -> dict[str, EnzymeMotifEntry]:
+    motif: dict[str, EnzymeMotifEntry] = {}
     lines = path.read_text().splitlines()
     if not lines:
         return motif
@@ -1293,9 +1861,13 @@ def load_enzyme_motifs(path: Path) -> dict[str, tuple[str, str]]:
         enzyme_id = row.get("enzyme_id", "")
         if not enzyme_id:
             continue
-        motif[enzyme_id] = (
-            row.get("recognition_seq_iupac", ""),
-            normalize_methylation(row.get("methylation", "")),
+        motif[enzyme_id] = EnzymeMotifEntry(
+            enzyme_id=enzyme_id,
+            motif_iupac=normalize_iupac(row.get("recognition_seq_iupac", "")),
+            methylation=normalize_methylation(row.get("methylation", "")),
+            methylation_raw=row.get("methylation_raw", ""),
+            methylation_source=row.get("methylation_source", ""),
+            methylation_conflict=row.get("methylation_conflict", ""),
         )
     return motif
 
@@ -1325,6 +1897,9 @@ def load_rebase_protein_map(path: Optional[Path]) -> dict[str, ProteinMapEntry]:
             motif_iupac=normalize_iupac(row.get("motif_iupac", "")),
             methylation=normalize_methylation(row.get("methylation", "")),
             mapping_method=row.get("mapping_method", ""),
+            methylation_raw=row.get("methylation_raw", ""),
+            methylation_source=row.get("methylation_source", ""),
+            methylation_conflict=row.get("methylation_conflict", ""),
         )
         if entry.protein_id:
             mapping[entry.protein_id] = entry
@@ -1411,27 +1986,38 @@ def choose_passing_hits(
 def resolve_hit_motif(
     hit: Hit,
     *,
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
 ) -> Optional[ResolvedHit]:
-    motif_iupac, methylation = enzyme_to_motif.get(hit.target, ("", ""))
-    motif_iupac = normalize_iupac(motif_iupac)
-    if motif_iupac:
-        return ResolvedHit(
+    enzyme = enzyme_to_motif.get(hit.target)
+    if enzyme is not None and is_informative_iupac(enzyme.motif_iupac):
+        resolved = ResolvedHit(
             hit=hit,
-            motif_iupac=motif_iupac,
-            methylation=methylation,
+            motif_iupac=normalize_iupac(enzyme.motif_iupac),
+            methylation=normalize_methylation(enzyme.methylation),
             method="rebase_homology",
+            methylation_raw=enzyme.methylation_raw,
+            methylation_source=enzyme.methylation_source,
+            methylation_conflict=enzyme.methylation_conflict,
         )
+        return _apply_named_methylation_fallback(resolved, enzyme.enzyme_id)
 
     mapped = protein_to_motif.get(hit.target)
-    if mapped is not None and mapped.motif_iupac:
-        return ResolvedHit(
+    if mapped is not None and is_informative_iupac(mapped.motif_iupac):
+        resolved = ResolvedHit(
             hit=hit,
             motif_iupac=normalize_iupac(mapped.motif_iupac),
-            methylation=mapped.methylation,
+            methylation=normalize_methylation(mapped.methylation),
             method="rebase_protein_map",
+            methylation_raw=mapped.methylation_raw,
+            methylation_source=mapped.methylation_source,
+            methylation_conflict=mapped.methylation_conflict,
         )
+        for name in (mapped.enzyme_id, mapped.matched_name, hit.target):
+            enriched = _apply_named_methylation_fallback(resolved, name)
+            if enriched.methylation:
+                return enriched
+        return resolved
 
     fallback = infer_named_rebase_motif(hit.target)
     if fallback is None:
@@ -1441,7 +2027,50 @@ def resolve_hit_motif(
         motif_iupac=normalize_iupac(fallback[0]),
         methylation=fallback[1],
         method="rebase_name_fallback",
+        methylation_source="named_enzyme_fallback",
     )
+
+
+def _apply_named_methylation_fallback(resolved: ResolvedHit, enzyme_name: str) -> ResolvedHit:
+    """Fill a missing Dam/Dcm type only when its canonical motif also agrees."""
+
+    if resolved.methylation or resolved.methylation_conflict:
+        return resolved
+    fallback = infer_named_rebase_motif(enzyme_name)
+    if fallback is None:
+        return resolved
+    fallback_motif, fallback_methylation = fallback
+    if canonicalize_iupac_orientation(resolved.motif_iupac) != canonicalize_iupac_orientation(
+        fallback_motif
+    ):
+        return resolved
+    return ResolvedHit(
+        hit=resolved.hit,
+        motif_iupac=resolved.motif_iupac,
+        methylation=normalize_methylation(fallback_methylation),
+        method=resolved.method,
+        methylation_raw=resolved.methylation_raw,
+        methylation_source="named_enzyme_fallback",
+        methylation_conflict=resolved.methylation_conflict,
+    )
+
+
+def choose_best_resolved_hit(resolved_hits: list[ResolvedHit]) -> Optional[ResolvedHit]:
+    """Choose the strongest motif-bearing hit when no consensus is available."""
+
+    if not resolved_hits:
+        return None
+    return sorted(
+        resolved_hits,
+        key=lambda resolved: (
+            resolved.hit.evalue,
+            -resolved.hit.bits,
+            -resolved.hit.pident,
+            -resolved.hit.qcov,
+            -resolved.hit.tcov,
+            resolved.hit.target,
+        ),
+    )[0]
 
 
 def choose_consensus_hit(resolved_hits: list[ResolvedHit]) -> Optional[ResolvedHit]:
@@ -1450,7 +2079,7 @@ def choose_consensus_hit(resolved_hits: list[ResolvedHit]) -> Optional[ResolvedH
 
     groups: dict[tuple[str, str], list[ResolvedHit]] = {}
     for resolved in resolved_hits:
-        key = (resolved.motif_iupac, resolved.methylation)
+        key = motif_equivalence_key(resolved.motif_iupac, resolved.methylation)
         groups.setdefault(key, []).append(resolved)
 
     ranked = sorted(
@@ -1481,13 +2110,16 @@ def choose_consensus_hit(resolved_hits: list[ResolvedHit]) -> Optional[ResolvedH
         motif_iupac=best_key[0],
         methylation=best_key[1],
         method="rebase_consensus",
+        methylation_raw=representative.methylation_raw,
+        methylation_source=representative.methylation_source,
+        methylation_conflict=representative.methylation_conflict,
     )
 
 
 def infer_rebase_cluster_transfer(
     passing_hits: list[Hit],
     *,
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
     cluster_labels: dict[str, RebaseClusterEntry],
 ) -> Optional[RebaseClusterRescue]:
@@ -1496,7 +2128,7 @@ def infer_rebase_cluster_transfer(
         if resolve_hit_motif(hit, enzyme_to_motif=enzyme_to_motif, protein_to_motif=protein_to_motif) is not None:
             continue
         entry = cluster_labels.get(hit.target)
-        if entry is None or not entry.motif_iupac:
+        if entry is None or not is_informative_iupac(entry.motif_iupac):
             continue
         rescues.append(RebaseClusterRescue(source_hit=hit, entry=entry))
         if len(rescues) >= 5:
@@ -1512,7 +2144,7 @@ def choose_consensus_rebase_cluster_transfer(
 
     groups: dict[tuple[str, str], list[RebaseClusterRescue]] = {}
     for rescue in rescues:
-        key = (rescue.entry.motif_iupac, rescue.entry.methylation)
+        key = motif_equivalence_key(rescue.entry.motif_iupac, rescue.entry.methylation)
         groups.setdefault(key, []).append(rescue)
 
     ranked = sorted(
@@ -1565,11 +2197,16 @@ def choose_consensus_rebase_cluster_transfer(
 def infer_rebase_family_transfer(
     passing_hits: list[Hit],
     *,
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
     rebase_target_sequences: dict[str, str],
     rebase_motif_proteins: Optional[Path],
     blastp_exe: Optional[str],
+    max_evalue: float = DEFAULT_THRESHOLDS.family_transfer_max_evalue,
+    min_pident: float = DEFAULT_THRESHOLDS.family_transfer_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.family_transfer_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.family_transfer_min_tcov,
+    min_support: int = DEFAULT_THRESHOLDS.family_transfer_min_support,
 ) -> Optional[RebaseFamilyRescue]:
     if not passing_hits or rebase_motif_proteins is None or not rebase_motif_proteins.exists():
         return None
@@ -1593,6 +2230,10 @@ def infer_rebase_family_transfer(
             query_seq=query_seq,
             subject_faa=rebase_motif_proteins,
             protein_to_motif=protein_to_motif,
+            max_evalue=max_evalue,
+            min_pident=min_pident,
+            min_qcov=min_qcov,
+            min_tcov=min_tcov,
         )
         if rescue is not None:
             rescues.append(rescue)
@@ -1601,17 +2242,22 @@ def infer_rebase_family_transfer(
         if unresolved_seen >= 5:
             break
 
-    return choose_consensus_rebase_family_rescue(rescues)
+    return choose_consensus_rebase_family_rescue(rescues, min_support=min_support)
 
 
 def infer_rebase_family_hint(
     passing_hits: list[Hit],
     *,
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
     rebase_target_sequences: dict[str, str],
     rebase_motif_proteins: Optional[Path],
     blastp_exe: Optional[str],
+    max_evalue: float = DEFAULT_THRESHOLDS.family_hint_max_evalue,
+    min_bits: float = DEFAULT_THRESHOLDS.family_hint_min_bits,
+    min_pident: float = DEFAULT_THRESHOLDS.family_hint_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.family_hint_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.family_hint_min_tcov,
 ) -> Optional[RebaseHint]:
     if not passing_hits or rebase_motif_proteins is None or not rebase_motif_proteins.exists():
         return None
@@ -1635,6 +2281,11 @@ def infer_rebase_family_hint(
             query_seq=query_seq,
             subject_faa=rebase_motif_proteins,
             protein_to_motif=protein_to_motif,
+            max_evalue=max_evalue,
+            min_bits=min_bits,
+            min_pident=min_pident,
+            min_qcov=min_qcov,
+            min_tcov=min_tcov,
         )
         if hint is not None:
             hints.append(hint)
@@ -1653,6 +2304,10 @@ def choose_best_rebase_family_neighbor(
     query_seq: str,
     subject_faa: Path,
     protein_to_motif: dict[str, ProteinMapEntry],
+    max_evalue: float = DEFAULT_THRESHOLDS.family_transfer_max_evalue,
+    min_pident: float = DEFAULT_THRESHOLDS.family_transfer_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.family_transfer_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.family_transfer_min_tcov,
 ) -> Optional[RebaseFamilyRescue]:
     if not query_seq:
         return None
@@ -1663,19 +2318,20 @@ def choose_best_rebase_family_neighbor(
         query_seq=query_seq,
         subject_faa=subject_faa,
         max_target_seqs=10,
+        max_evalue=max_evalue,
     )
     best: Optional[RebaseFamilyRescue] = None
     for subject_hit in subject_hits:
         if (
-            subject_hit.evalue > 1e-40
-            or subject_hit.pident < 50.0
-            or subject_hit.qcov < 80.0
-            or subject_hit.tcov < 80.0
+            subject_hit.evalue > max_evalue
+            or subject_hit.pident < min_pident
+            or subject_hit.qcov < min_qcov
+            or subject_hit.tcov < min_tcov
         ):
             continue
 
         mapped = protein_to_motif.get(subject_hit.subject_id)
-        if mapped is None or not mapped.motif_iupac:
+        if mapped is None or not is_informative_iupac(mapped.motif_iupac):
             continue
 
         rescue = RebaseFamilyRescue(
@@ -1713,6 +2369,11 @@ def choose_best_rebase_hint_neighbor(
     query_seq: str,
     subject_faa: Path,
     protein_to_motif: dict[str, ProteinMapEntry],
+    max_evalue: float = DEFAULT_THRESHOLDS.family_hint_max_evalue,
+    min_bits: float = DEFAULT_THRESHOLDS.family_hint_min_bits,
+    min_pident: float = DEFAULT_THRESHOLDS.family_hint_min_pident,
+    min_qcov: float = DEFAULT_THRESHOLDS.family_hint_min_qcov,
+    min_tcov: float = DEFAULT_THRESHOLDS.family_hint_min_tcov,
 ) -> Optional[RebaseHint]:
     if not query_seq:
         return None
@@ -1723,20 +2384,21 @@ def choose_best_rebase_hint_neighbor(
         query_seq=query_seq,
         subject_faa=subject_faa,
         max_target_seqs=10,
+        max_evalue=max_evalue,
     )
     candidates: list[RebaseHint] = []
     for subject_hit in subject_hits:
         if (
-            subject_hit.evalue > 1e-12
-            or subject_hit.bits < 70.0
-            or subject_hit.pident < 20.0
-            or subject_hit.qcov < 85.0
-            or subject_hit.tcov < 40.0
+            subject_hit.evalue > max_evalue
+            or subject_hit.bits < min_bits
+            or subject_hit.pident < min_pident
+            or subject_hit.qcov < min_qcov
+            or subject_hit.tcov < min_tcov
         ):
             continue
 
         mapped = protein_to_motif.get(subject_hit.subject_id)
-        if mapped is None or not mapped.motif_iupac:
+        if mapped is None or not is_informative_iupac(mapped.motif_iupac):
             continue
 
         candidates.append(
@@ -1784,24 +2446,62 @@ def run_blast_to_subject_fasta(
     query_seq: str,
     subject_faa: Path,
     max_target_seqs: int,
+    max_evalue: Optional[float] = None,
 ) -> list[SubjectHit]:
     with tempfile.TemporaryDirectory(prefix="motif_rebase_family_") as tmpdir:
         query_faa = Path(tmpdir) / "query.faa"
         query_faa.write_text(f">{query_id}\n{query_seq}\n")
-        proc = subprocess.run(
+        blast_threads = _rebase_family_blast_threads()
+        target_args = ["-subject", str(subject_faa)]
+        makeblastdb_exe = shutil.which("makeblastdb")
+        cached_subject_db = _rebase_family_blast_db_cache_path(subject_faa)
+        if cached_subject_db is not None:
+            _ensure_rebase_family_blast_db(
+                subject_faa=subject_faa,
+                subject_db=cached_subject_db,
+                makeblastdb_exe=makeblastdb_exe,
+            )
+            target_args = ["-db", str(cached_subject_db)]
+        elif makeblastdb_exe is not None:
+            subject_db = Path(tmpdir) / "subject"
+            db_proc = subprocess.run(
+                [
+                    makeblastdb_exe,
+                    "-in",
+                    str(subject_faa),
+                    "-dbtype",
+                    "prot",
+                    "-out",
+                    str(subject_db),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if db_proc.returncode != 0:
+                raise MtaseMotifError(db_proc.stderr.strip() or "makeblastdb failed")
+            target_args = ["-db", str(subject_db)]
+        argv = [
+            blastp_exe,
+            "-query",
+            str(query_faa),
+            *target_args,
+            "-max_target_seqs",
+            str(max_target_seqs),
+            "-max_hsps",
+            "1",
+            "-num_threads",
+            str(blast_threads),
+        ]
+        if max_evalue is not None:
+            argv.extend(["-evalue", f"{max_evalue:g}"])
+        argv.extend(
             [
-                blastp_exe,
-                "-query",
-                str(query_faa),
-                "-subject",
-                str(subject_faa),
-                "-max_target_seqs",
-                str(max_target_seqs),
-                "-max_hsps",
-                "1",
                 "-outfmt",
                 "6 qseqid sseqid evalue bitscore pident qcovs slen length",
-            ],
+            ]
+        )
+        proc = subprocess.run(
+            argv,
             capture_output=True,
             text=True,
         )
@@ -1844,10 +2544,72 @@ def run_blast_to_subject_fasta(
     return hits
 
 
+def _rebase_family_blast_db_cache_path(subject_faa: Path) -> Optional[Path]:
+    raw_db = os.environ.get("MTASE_MOTIF_REBASE_FAMILY_BLAST_DB")
+    if raw_db:
+        return Path(raw_db).expanduser()
+    raw_dir = os.environ.get("MTASE_MOTIF_REBASE_FAMILY_BLAST_DB_DIR")
+    if not raw_dir:
+        return None
+    return Path(raw_dir).expanduser() / subject_faa.with_suffix("").name
+
+
+def _ensure_rebase_family_blast_db(
+    *,
+    subject_faa: Path,
+    subject_db: Path,
+    makeblastdb_exe: Optional[str],
+) -> None:
+    if _blast_db_exists(subject_db):
+        return
+    if makeblastdb_exe is None:
+        raise MtaseMotifError(
+            "makeblastdb not found in PATH; cannot build cached REBASE family BLAST DB "
+            f"at {subject_db}"
+        )
+    subject_db.parent.mkdir(parents=True, exist_ok=True)
+    db_proc = subprocess.run(
+        [
+            makeblastdb_exe,
+            "-in",
+            str(subject_faa),
+            "-dbtype",
+            "prot",
+            "-out",
+            str(subject_db),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if db_proc.returncode != 0:
+        raise MtaseMotifError(db_proc.stderr.strip() or "makeblastdb failed")
+
+
+def _blast_db_exists(prefix: Path) -> bool:
+    return any(Path(str(prefix) + ext).exists() for ext in (".pin", ".psq", ".phr"))
+
+
+def _rebase_family_blast_threads() -> int:
+    raw = os.environ.get("MTASE_MOTIF_REBASE_FAMILY_BLAST_THREADS")
+    if raw:
+        try:
+            threads = int(raw)
+        except ValueError as exc:
+            raise MtaseMotifError(
+                "MTASE_MOTIF_REBASE_FAMILY_BLAST_THREADS must be an integer >= 1"
+            ) from exc
+        if threads < 1:
+            raise MtaseMotifError(
+                "MTASE_MOTIF_REBASE_FAMILY_BLAST_THREADS must be an integer >= 1"
+            )
+        return threads
+    return max(1, min(8, os.cpu_count() or 1))
+
+
 def _can_attempt_rebase_family_search(
     passing_hits: list[Hit],
     *,
-    enzyme_to_motif: dict[str, tuple[str, str]],
+    enzyme_to_motif: dict[str, EnzymeMotifEntry],
     protein_to_motif: dict[str, ProteinMapEntry],
     rebase_target_sequences: dict[str, str],
     rebase_motif_proteins: Optional[Path],
@@ -1868,13 +2630,15 @@ def _can_attempt_rebase_family_search(
 
 def choose_consensus_rebase_family_rescue(
     rescues: list[RebaseFamilyRescue],
+    *,
+    min_support: int = DEFAULT_THRESHOLDS.family_transfer_min_support,
 ) -> Optional[RebaseFamilyRescue]:
-    if len(rescues) < 2:
+    if len(rescues) < min_support:
         return None
 
     groups: dict[tuple[str, str], list[RebaseFamilyRescue]] = {}
     for rescue in rescues:
-        key = (rescue.motif_iupac, rescue.methylation)
+        key = motif_equivalence_key(rescue.motif_iupac, rescue.methylation)
         groups.setdefault(key, []).append(rescue)
 
     ranked = sorted(
@@ -1887,7 +2651,7 @@ def choose_consensus_rebase_family_rescue(
         ),
     )
     best_key, best_group = ranked[0]
-    if len(best_group) < 2:
+    if len(best_group) < min_support:
         return None
 
     representative = sorted(
@@ -1921,7 +2685,7 @@ def choose_consensus_rebase_hint(
 
     groups: dict[tuple[str, str], list[RebaseHint]] = {}
     for hint in hints:
-        key = (hint.motif_iupac, normalize_methylation(hint.methylation))
+        key = motif_equivalence_key(hint.motif_iupac, hint.methylation)
         groups.setdefault(key, []).append(hint)
 
     ranked = sorted(
@@ -1998,7 +2762,7 @@ def infer_named_rebase_motif(target_id: str) -> Optional[tuple[str, str]]:
 
 
 def _percent_if_fraction(value: float) -> float:
-    if 0.0 <= value <= 1.0:
+    if 0.0 <= value < 1.0:
         return value * 100.0
     return value
 

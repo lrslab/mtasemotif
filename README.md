@@ -1,197 +1,223 @@
 # mtase-motif
 
-`mtase-motif` is a local-first Python package for finding bacterial DNA
-methyltransferase candidates and transferring or inferring methylation motifs
-from a single genome.
+`mtase-motif` finds bacterial DNA methyltransferase (MTase) candidates in a
+genome and assigns recognition motifs from annotated homologs.
 
-The package keeps the database management code in `mtase_motif/`, but it does
-not bundle downloaded Pfam, TIGRFAMs, or REBASE payloads in the published
-artifact.
+The default sequence-first workflow combines:
 
-## Install
+1. Prodigal gene prediction, unless a protein FASTA is supplied.
+2. HMMER searches against a curated Pfam subset and optional TIGRFAMs models.
+3. MMseqs2 or BLAST+ searches against motif-labeled REBASE proteins.
+4. Conservative motif transfer with explicit provenance and confidence.
 
-Install the Python package in a local virtual environment:
+The important scientific boundary is that motif assignment is homology-based.
+A genome alone usually does not contain enough information to determine an
+MTase recognition motif de novo. Candidates without adequate reference or
+methylation evidence are reported as `unresolved`; they are not given a
+fabricated motif.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e '.[dev]'
-```
+## Installation
 
-For a PyPI release, install the distribution as:
+The Python package supports Python 3.10 or newer:
 
 ```bash
 python -m pip install mtasemotif
+mtase-motif --version
 ```
 
-The installed CLI command remains:
+Native tools are installed separately. A source checkout includes a conda
+environment with the tools needed for the core workflow:
 
 ```bash
-mtase-motif --help
-```
-
-Install native executables separately. The repo includes an optional
-`environment.yml` for a conda env that provides the non-Python tools:
-
-```bash
+git clone https://github.com/lrslab/mtasemotif.git
+cd mtasemotif
 conda env create -f environment.yml
 conda activate mtase
+python -m pip install .
 ```
 
-## End-To-End Walkthrough
+Core runs require Prodigal when proteins are not supplied, HMMER, and either
+MMseqs2 or BLAST+. FIMO and TIGRFAMs are optional.
 
-The commands below cover the full sequence-first workflow from a clean checkout
-to a completed run on the example E. coli genome stored on this machine at
-`/Users/li/data/hammerhead_test/ecoli.fa`. That path is machine-local, not part
-of the checkout.
+## Database setup
 
-### 1. Prepare the environments
-
-Activate the native-tool conda environment first, then the local Python venv:
+Downloaded databases are not bundled in the wheel or source distribution.
+The default database directory is `~/.cache/mtase-motif/db`.
 
 ```bash
-conda activate mtase
-source .venv/bin/activate
+mtase-motif db init
+mtase-motif db fetch pfam
+mtase-motif db fetch rebase
+mtase-motif db index
+mtase-motif db status
 ```
 
-This keeps `prodigal`, `hmmscan`, `hmmsearch`, `hmmpress`, `mmseqs` or
-`blastp`, and `fimo` on `PATH` while the Python package stays in `.venv`.
-The conda environment provides the HMMER tools used for TIGRFAMs, but it does
-not download the TIGRFAMs model library itself.
-
-### 2. Create and populate the local database
-
-The walkthrough below uses a project-local DB directory so the full run is
-self-contained:
+The default REBASE fetch uses a compact motif-labeled protein set plus REBASE
+`withref` records for exact methylation types (for example, Dam/GATC as m6A).
+Local Pfam or REBASE mirrors can be imported with
+`--source`:
 
 ```bash
-DB_DIR=$PWD/db
-
-mtase-motif db init --db-dir "$DB_DIR"
-mtase-motif db fetch pfam --db-dir "$DB_DIR"
-mtase-motif db fetch rebase --db-dir "$DB_DIR"
-mtase-motif db index --db-dir "$DB_DIR"
-mtase-motif db status --db-dir "$DB_DIR"
+mtase-motif db fetch pfam --source /path/to/Pfam-A.hmm.gz
+mtase-motif db fetch rebase --source /path/to/rebase_directory
+mtase-motif db index
 ```
 
-Downloaded databases live outside the package by default under
-`~/.cache/mtase-motif/db`, but using `--db-dir "$DB_DIR"` keeps this walkthrough
-local to the repo.
-
-The curated Pfam subset includes MTase catalytic domains plus Type I context
-models (`PF02384`, `PF12161`, `PF01420`, and `PF04313`). Pfam-only runs can
-therefore recover Type I-like candidates when the MTase core/support domains or
-nearby S/R context are present. TIGRFAMs remains optional, but it adds direct
-HsdM/S/R and Type III Mod/Res context and can make type hints more specific.
-
-To enable TIGRFAMs, download or otherwise obtain the TIGRFAMs HMM library
-separately, then point `--source` at the file or at a directory containing one
-of these names:
-
-- `TIGRFAMs.hmm`
-- `TIGRFAMs.hmm.gz`
-- `TIGRFAMs_15.0_HMM.LIB`
-- `TIGRFAMs_15.0_HMM.LIB.gz`
-- another `*.HMM.LIB` or `*.HMM.LIB.gz`
-
-Then import and rebuild indexes:
+TIGRFAMs is optional and local-source-only:
 
 ```bash
-mtase-motif db fetch tigrfams --db-dir "$DB_DIR" --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz
-mtase-motif db index --db-dir "$DB_DIR"
-mtase-motif db status --db-dir "$DB_DIR"
+mtase-motif db fetch tigrfams --source /path/to/TIGRFAMs.hmm.gz
+mtase-motif db index
 ```
 
-`db index` needs `hmmpress`; `mtase-motif run` uses `hmmsearch` when the
-TIGRFAMs subset is present.
+See the [database setup guide](https://github.com/lrslab/mtasemotif/blob/main/docs/database_setup.md)
+for offline REBASE protein requirements and the local database layout.
 
-Offline and local-mirror examples:
+Pfam, TIGRFAMs, and REBASE remain third-party resources. No downloaded records
+are redistributed by this package; users are responsible for their respective
+access, license, and citation requirements.
+
+## Quick start
+
+Check the genome, database, and native tools before starting:
 
 ```bash
-mtase-motif db fetch pfam --db-dir "$DB_DIR" --source /path/to/Pfam-A.hmm.gz
-mtase-motif db fetch rebase --db-dir "$DB_DIR" --source /path/to/rebase_emboss_dir
-mtase-motif db index --db-dir "$DB_DIR"
+mtase-motif doctor --genome genome.fna
 ```
 
-For offline REBASE, `--source` alone is not enough. The source directory must
-also contain `rebase_proteins.faa` or one or more REBASE `*_Protein.txt`
-protein dumps before `mtase-motif db index` can build the REBASE protein
-search index.
+Add `--json` for a machine-readable report and inspect its top-level `ok` and
+`issues` fields before launching a long run.
 
-More database download and import notes are in `docs/database_setup.md`.
-
-### 3. Run motif prediction on a genome FASTA
-
-Use the example genome from `/Users/li/data/hammerhead_test`:
+Run the complete sequence-first workflow:
 
 ```bash
-GENOME=/Users/li/data/hammerhead_test/ecoli.fa
-OUT_DIR=$PWD/results/ecoli
-
-mtase-motif run --genome "$GENOME" --db-dir "$DB_DIR" --out "$OUT_DIR" -j 4
+mtase-motif run \
+  --genome genome.fna \
+  --out results/genome \
+  -j 4
 ```
 
-Replace `"$GENOME"` with your own `.fa` or `.fna` file when running on a new
-genome.
-
-Optional structure-assisted runs require local candidate structures via
-`--structures-dir`. Foldseek-backed steps also require `foldseek` on `PATH` and
-either `--foldseek-db` or the default DB at
-`<db-dir>/structures/pdb/foldseek_db`; `--foldseek-labels` only applies when
-that Foldseek DB-backed search path is available.
-
-If you already have predicted proteins, you can skip gene calling:
+Use `--db-dir` with every database and run command when using a non-default
+database location. If proteins are already available, skip Prodigal:
 
 ```bash
-mtase-motif run --genome "$GENOME" --proteins /path/to/proteins.faa --db-dir "$DB_DIR" --out "$OUT_DIR" -j 4
+mtase-motif run \
+  --genome genome.fna \
+  --proteins proteins.faa \
+  --db-dir databases/mtase-motif \
+  --out results/genome \
+  -j 4
 ```
 
-### 4. Inspect the outputs
+Supplying a protein FASTA skips gene prediction, but the current interface does
+not accept matching genomic coordinates. Neighborhood evidence is therefore
+unavailable for that mode; prefer the genome-only route when Type I system
+context is important.
 
-Core outputs in `"$OUT_DIR"`:
-
-- `"$OUT_DIR"/mtase_candidates.tsv`
-- `"$OUT_DIR"/motif_calls.tsv`
-- `"$OUT_DIR"/motif_assignment.tsv`
-- `"$OUT_DIR"/summary.tsv`
-- `"$OUT_DIR"/<candidate_id>/motif/pwm.meme`
-- `"$OUT_DIR"/<candidate_id>/fimo/fimo.tsv`
-- `"$OUT_DIR"/<candidate_id>/qc/qc.json`
-
-`motif_calls.tsv` now carries derived motif semantics such as `mod_position`,
-`motif_class`, canonical/reverse-complement forms, and an overall
-`assignment_state`. `motif_assignment.tsv` separates the primary call from
-alternate related-candidate or hint routes when a candidate is unresolved or
-ambiguous.
-
-Quick checks:
+The default `balanced` motif profile is appropriate for routine use. The
+`sensitive` profile admits more remote REBASE family evidence:
 
 ```bash
-ls "$OUT_DIR"
-head "$OUT_DIR/mtase_candidates.tsv"
-head "$OUT_DIR/summary.tsv"
+mtase-motif run \
+  --genome genome.fna \
+  --out results/genome-sensitive \
+  --motif-sensitivity sensitive
 ```
 
-## Runtime Tools
+## Outputs
 
-These executables must be on `PATH` for the sequence-first workflow:
+The output layout separates the routine result from audit-level detail:
 
-- `prodigal`
-- `hmmscan`, `hmmsearch`, `hmmpress`
-- `mmseqs` or `blastp` plus `makeblastdb`
-- `fimo`
+| File | Contents |
+| --- | --- |
+| `results.tsv` | Compact main result; exactly one row and 25 analysis-ready columns per MTase candidate |
+| `details/mtase_candidates.tsv` | Candidate-discovery audit table; exactly one row per candidate |
+| `details/motif_assignments.tsv` | Assignment evidence; one or more rows per candidate for primary, alternate, hint, or unresolved routes |
+| `details/methylation_support.tsv` | Experimental counts and confidence effects; generated only with `--methylation-support` |
+| `details/motif_loci.tsv` | Motif counts and density; generated only with `--list-loci` |
+| `run_manifest.json` | Schema/software versions, privacy-safe input hashes, database version, parameters, tool versions, relative outputs, and summary counts |
+| `artifacts/<candidate_id>/motif/pwm.meme` | MEME-format PWM for each candidate |
 
-## Development
+`candidate_id` links `results.tsv` to every generated detail table.
+`results.tsv` is the table to use for routine analysis; the candidate and
+assignment detail tables explain discovery evidence and every assignment
+route. Internal files under `work/` are deleted after a successful validation;
+use `--keep-work` only when debugging. The CLI validates candidate IDs and
+summary counts across the public outputs before reporting success.
+
+For methylation fields, `methylation` is the normalized class (`m6A`, `m5C`,
+or `m4C`), and `mod_position` is 1-based within the displayed motif.
+`methylation_source` and `mod_position_source` explain how the main call was
+obtained. Raw REBASE notation such as `2(6)` and conflict details remain in the
+assignment audit table. Named Dam/Dcm fallback is used only when both the
+enzyme name and its canonical motif agree. With no experimental support input,
+the main support state is `not_provided`; count and fraction columns are not
+added to the main table.
+
+See the [output schema](https://github.com/lrslab/mtasemotif/blob/main/docs/output_schema.md)
+for the table relationships, field definitions, controlled values, and null
+semantics.
+
+## Optional evidence
+
+### Methylation support
+
+Provide a normalized support table to validate sequence-derived calls:
 
 ```bash
+mtase-motif run \
+  --genome genome.fna \
+  --out results/genome \
+  --methylation-support methylation_support.tsv
+```
+
+The table requires `motif_iupac` plus methylated and unmethylated instance
+counts. Candidate-specific evidence may rescue unresolved calls only when
+`--methylation-rescue-unresolved` is explicitly enabled.
+
+Hammerhead motif output can be converted to this schema:
+
+```bash
+mtase-motif convert-hammerhead-support \
+  --motifs-tsv motifs.tsv \
+  --out-tsv methylation_support.tsv
+```
+
+### Motif loci
+
+Add `--list-loci` to scan the genome for resolved motifs and write FIMO and QC
+outputs plus `details/motif_loci.tsv`. The detail table still contains one row
+per candidate; unresolved candidates receive a blank motif, zero counts, and a
+`no_motif` warning. This requires FIMO from the MEME suite.
+
+### Retaining intermediates
+
+Successful runs remove the large internal `work/` directory by default. Keep
+it for troubleshooting with:
+
+```bash
+mtase-motif run \
+  --genome genome.fna \
+  --out results/genome \
+  --keep-work
+```
+
+## Development and release checks
+
+```bash
+python -m pip install -e '.[dev]'
 make lint
 make test
-make sdist-check
 make package-check
 ```
 
-Release notes live in `CHANGELOG.md`. Before tagging a release, bump
-`mtase_motif/__init__.py`, run `make package-check`, then push a matching tag
-such as `v0.1.1`. Tagged releases are set up for GitHub Releases and PyPI
-publishing through the GitHub Actions workflows in `.github/workflows/`.
+Releases are built by GitHub Actions from tags matching the package version.
+After updating `mtase_motif.__version__` and `CHANGELOG.md`, create a tag such
+as `vX.Y.Z`. The workflow verifies the tag, builds the wheel and source
+distribution, publishes through PyPI Trusted Publishing, and then creates the
+GitHub release using the matching `CHANGELOG.md` section as its release notes.
+
+## License
+
+The package source is released under the [MIT License](LICENSE). Downloaded
+third-party database content is not covered by this license and is not bundled.

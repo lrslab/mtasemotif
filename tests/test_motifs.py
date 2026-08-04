@@ -5,9 +5,11 @@ from mtase_motif.motifs import (
     classify_iupac_motif,
     infer_mod_position,
     iupac_degeneracy,
+    is_informative_iupac,
     is_palindromic_iupac,
     iupac_to_pwm,
     matches_iupac_sequence,
+    motifs_near_match,
     normalize_iupac,
     pwm_to_iupac,
     reverse_complement_iupac,
@@ -18,6 +20,17 @@ from mtase_motif.motifs import (
 def test_normalize_iupac_strips_emboss_markers() -> None:
     assert normalize_iupac("G^AATTC") == "GAATTC"
     assert normalize_iupac("CCWGG") == "CCWGG"
+
+
+def test_normalize_iupac_strips_catalogue_annotations_without_inventing_bases() -> None:
+    assert normalize_iupac("GGTCTC(1/5)") == "GGTCTC"
+    assert normalize_iupac("(8/13)GACNNNNNNTCA(12/7)") == "GACNNNNNNTCA"
+    assert normalize_iupac("5'-GATC-3'") == "GATC"
+    assert normalize_iupac("GAUC") == "GATC"
+    assert normalize_iupac("unknown") == ""
+    assert normalize_iupac("?") == ""
+    assert is_informative_iupac("NNRNN")
+    assert not is_informative_iupac("NNNN")
 
 
 def test_iupac_to_pwm_rows_sum_to_one() -> None:
@@ -60,6 +73,13 @@ def test_iupac_degeneracy_counts_expansions() -> None:
 def test_canonicalize_iupac_orientation_picks_stable_strand() -> None:
     assert canonicalize_iupac_orientation("CCWGG") == "CCWGG"
     assert canonicalize_iupac_orientation("TGTA") == "TACA"
+
+
+def test_motifs_near_match_allows_one_iupac_or_spacer_difference() -> None:
+    assert motifs_near_match("CYAANNNNNNGRTY", "CYAANNNNNNNGRTY")
+    assert motifs_near_match("GGANNNNNNNTGC", "GGANNNNNNNTCC")
+    assert motifs_near_match("TACA", "TGTA")
+    assert not motifs_near_match("GGANNNNNNNTGC", "CCANNNNNNNTGC")
 
 
 def test_classify_iupac_motif_distinguishes_bipartite_and_palindromic() -> None:

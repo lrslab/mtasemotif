@@ -19,7 +19,6 @@ N4_N6_MTASE_PFAMS = {"PF01555"}
 TYPE_I_M_CORE_PFAMS = {"PF02384"}
 TYPE_I_M_SUPPORT_PFAMS = {"PF12161"}
 MTASE_CANDIDATE_PFAMS = C5_MTASE_PFAMS | N4_N6_MTASE_PFAMS | TYPE_I_M_CORE_PFAMS
-MTASE_CATALYTIC_PFAMS = MTASE_CANDIDATE_PFAMS
 TYPE_I_M_TIGRFAMS = {"TIGR00497"}
 TYPE_I_S_PFAMS = {"PF01420"}
 TYPE_I_R_PFAMS = {"PF04313"}
@@ -35,16 +34,25 @@ REBASE_DAM_RESCUE_IDS = {
 CANDIDATE_COLS = [
     "candidate_id",
     "contig",
-    "start",
-    "end",
+    "start_1based",
+    "end_1based",
     "strand",
     "domains",
-    "type_hint",
+    "candidate_type_hint",
     "methylation_hint",
     "neighborhood_features",
-    "confidence",
+    "candidate_evidence_score",
     "rationale",
+    "candidate_sources",
+    "source_combo",
+    "best_rebase_hit",
+    "best_rebase_pident_pct",
+    "best_rebase_qcov_pct",
+    "best_rebase_tcov_pct",
+    "locus_group_id",
 ]
+
+SOURCE_ORDER = ("pfam", "tigrfams", "rebase")
 
 
 log = logging.getLogger(__name__)
@@ -116,6 +124,24 @@ def empty_neighborhood_summary() -> NeighborhoodSummary:
     )
 
 
+def empty_role_flags() -> RoleFlags:
+    return RoleFlags(
+        has_mtase=False,
+        has_n4_n6_mtase_pfam=False,
+        has_type_i_m=False,
+        has_type_i_m_core_pfam=False,
+        has_type_i_m_support_pfam=False,
+        has_type_iig=False,
+        has_type_i_s=False,
+        has_type_i_r=False,
+        has_type_iii_mod=False,
+        has_type_iii_res=False,
+        has_dam_like=False,
+        has_dcm_like=False,
+        has_likely_rease=False,
+    )
+
+
 @dataclass(frozen=True)
 class RescueHit:
     target: str
@@ -134,13 +160,19 @@ def build_candidates(
     out_path: Path,
     proteins_faa: Optional[Path] = None,
     rebase_proteins: Optional[Path] = None,
+    rebase_search_tsv: Optional[Path] = None,
     pfam_evalue_thresh: float = 1e-5,
     tigr_evalue_thresh: float = 1e-5,
     max_domains: int = 5,
+    rebase_candidate_max_evalue: float = 1e-20,
+    rebase_candidate_min_pident: float = 70.0,
+    rebase_candidate_min_qcov: float = 80.0,
+    rebase_candidate_min_tcov: float = 80.0,
     rescue_max_evalue: float = 1e-20,
     rescue_min_pident: float = 70.0,
     rescue_min_qcov: float = 80.0,
     rescue_min_tcov: float = 80.0,
+    candidate_rescue_work_dir: Optional[Path] = None,
 ) -> list[dict[str, str]]:
     coords = parse_gff_coords(gff_path)
 
@@ -157,6 +189,13 @@ def build_candidates(
             source="tigrfams",
             program="hmmsearch",
         ),
+    )
+    rebase_candidate_hits = load_rebase_candidate_hits(
+        rebase_search_tsv,
+        max_evalue=rebase_candidate_max_evalue,
+        min_pident=rebase_candidate_min_pident,
+        min_qcov=rebase_candidate_min_qcov,
+        min_tcov=rebase_candidate_min_tcov,
     )
 
     rows: list[dict[str, str]] = []
@@ -180,6 +219,10 @@ def build_candidates(
             )
 
         type_hint = classify_type_hint(best=best, flags=flags, neighborhood=neighborhood)
+        sources = domain_sources_for_hits(hits_sorted)
+        rebase_hit = rebase_candidate_hits.get(query_id)
+        if rebase_hit is not None:
+            sources.add("rebase")
         rows.append(
             {
                 "candidate_id": query_id,
@@ -190,7 +233,7 @@ def build_candidates(
                         for h in hits_sorted[:max_domains]
                     ]
                 ),
-                "type_hint": type_hint,
+                "candidate_type_hint": type_hint,
                 "methylation_hint": methylation_hint_for(
                     best=best,
                     flags=flags,
@@ -201,13 +244,58 @@ def build_candidates(
                     neighborhood,
                     coordinates_available=candidate_coord is not None,
                 ),
-                "confidence": f"{confidence_from_evalue(best.i_evalue):.3f}",
+                "locus_group_id": locus_group_id_for(query_id, candidate_coord, neighborhood),
+                "candidate_evidence_score": f"{confidence_from_evalue(best.i_evalue):.3f}",
                 "rationale": (
                     f"{best.source}_hit {best.model_acc}({best.model_name}) "
                     f"i_evalue={best.i_evalue:g}"
                 ),
+                **source_fields(sources, rebase_hit),
             }
         )
+
+    existing_ids = {row["candidate_id"] for row in rows}
+    for query_id, hit in rebase_candidate_hits.items():
+        if query_id in existing_ids:
+            continue
+        candidate_coord = coords.get(query_id)
+        if candidate_coord is None:
+            neighborhood = empty_neighborhood_summary()
+        else:
+            neighborhood = summarize_neighborhood(
+                candidate_id=query_id,
+                candidate_coord=candidate_coord,
+                coords=coords,
+                hits_by_query=hits_by_query,
+                window_bp=NEIGHBOR_WINDOW_BP,
+            )
+        features = neighborhood_features_text(
+            empty_role_flags(),
+            neighborhood,
+            coordinates_available=candidate_coord is not None,
+        )
+        methylation_hint = methylation_hint_for_named_rebase_target(hit.target) or "unknown"
+        rows.append(
+            {
+                "candidate_id": query_id,
+                **coord_fields(candidate_coord),
+                "domains": f"rebase:{hit.target}:{hit.evalue:g}",
+                "candidate_type_hint": type_hint_for_rebase_only_candidate(
+                    neighborhood
+                ),
+                "methylation_hint": methylation_hint,
+                "neighborhood_features": f"{features};rebase_full_proteome=1",
+                "locus_group_id": locus_group_id_for(query_id, candidate_coord, neighborhood),
+                "candidate_evidence_score": f"{confidence_from_rebase_candidate(hit):.3f}",
+                "rationale": (
+                    f"rebase_full_proteome {hit.target} "
+                    f"evalue={hit.evalue:g} pident={hit.pident:g} "
+                    f"qcov={hit.qcov:g} tcov={hit.tcov:g}"
+                ),
+                **source_fields({"rebase"}, hit),
+            }
+        )
+        existing_ids.add(query_id)
 
     rescue_hits = find_named_rebase_rescue_hits(
         proteins_faa=proteins_faa,
@@ -216,13 +304,23 @@ def build_candidates(
         min_pident=rescue_min_pident,
         min_qcov=rescue_min_qcov,
         min_tcov=rescue_min_tcov,
-        work_dir=out_path.parent / "work" / "candidate_rescue",
+        work_dir=candidate_rescue_work_dir
+        or out_path.parent / "work" / "candidate_rescue",
     )
-    existing_ids = {row["candidate_id"] for row in rows}
     for query_id, hit in rescue_hits.items():
         if query_id in existing_ids:
             continue
         candidate_coord = coords.get(query_id)
+        if candidate_coord is None:
+            neighborhood = empty_neighborhood_summary()
+        else:
+            neighborhood = summarize_neighborhood(
+                candidate_id=query_id,
+                candidate_coord=candidate_coord,
+                coords=coords,
+                hits_by_query=hits_by_query,
+                window_bp=NEIGHBOR_WINDOW_BP,
+            )
         methylation_hint = methylation_hint_for_named_rebase_target(hit.target)
         if not methylation_hint:
             continue
@@ -231,19 +329,23 @@ def build_candidates(
                 "candidate_id": query_id,
                 **coord_fields(candidate_coord),
                 "domains": f"rebase_named:{hit.target}:{hit.evalue:g}",
-                "type_hint": "type_II_or_orphan_like",
+                "candidate_type_hint": "type_II_or_orphan_like",
                 "methylation_hint": methylation_hint,
                 "neighborhood_features": (
                     "window_bp=10000;rebase_named_rescue=1"
                     if candidate_coord is not None
                     else "window_bp=10000;coord_source=unavailable;rebase_named_rescue=1"
                 ),
-                "confidence": f"{confidence_from_named_rebase_rescue(hit):.3f}",
+                "locus_group_id": locus_group_id_for(query_id, candidate_coord, neighborhood),
+                "candidate_evidence_score": (
+                    f"{confidence_from_named_rebase_rescue(hit):.3f}"
+                ),
                 "rationale": (
                     f"rebase_named_rescue {hit.target} "
                     f"evalue={hit.evalue:g} pident={hit.pident:g} "
                     f"qcov={hit.qcov:g} tcov={hit.tcov:g}"
                 ),
+                **source_fields({"rebase"}, hit),
             }
         )
 
@@ -258,6 +360,36 @@ def write_candidates(out_path: Path, rows: list[dict[str, str]]) -> None:
         handle.write("\t".join(CANDIDATE_COLS) + "\n")
         for row in rows:
             handle.write("\t".join(row.get(col, "") for col in CANDIDATE_COLS) + "\n")
+
+
+def domain_sources_for_hits(hits: list[DomainHit]) -> set[str]:
+    return {hit.source for hit in hits if hit.source in {"pfam", "tigrfams"}}
+
+
+def source_fields(sources: set[str], rebase_hit: Optional[RescueHit]) -> dict[str, str]:
+    ordered = [source for source in SOURCE_ORDER if source in sources]
+    return {
+        "candidate_sources": ";".join(ordered),
+        "source_combo": source_combo(ordered),
+        "best_rebase_hit": rebase_hit.target if rebase_hit is not None else "",
+        "best_rebase_pident_pct": (
+            f"{rebase_hit.pident:g}" if rebase_hit is not None else ""
+        ),
+        "best_rebase_qcov_pct": (
+            f"{rebase_hit.qcov:g}" if rebase_hit is not None else ""
+        ),
+        "best_rebase_tcov_pct": (
+            f"{rebase_hit.tcov:g}" if rebase_hit is not None else ""
+        ),
+    }
+
+
+def source_combo(ordered_sources: list[str]) -> str:
+    if not ordered_sources:
+        return ""
+    if len(ordered_sources) == 1:
+        return f"{ordered_sources[0]}_only"
+    return "+".join(ordered_sources)
 
 
 def _merge_hits(
@@ -283,14 +415,14 @@ def coord_fields(coord: Optional[GeneCoord]) -> dict[str, str]:
     if coord is None:
         return {
             "contig": "",
-            "start": "",
-            "end": "",
+            "start_1based": "",
+            "end_1based": "",
             "strand": "",
         }
     return {
         "contig": coord.contig,
-        "start": str(coord.start),
-        "end": str(coord.end),
+        "start_1based": str(coord.start),
+        "end_1based": str(coord.end),
         "strand": coord.strand,
     }
 
@@ -389,6 +521,70 @@ def find_named_rebase_rescue_hits(
     return best_hits
 
 
+def load_rebase_candidate_hits(
+    path: Optional[Path],
+    *,
+    max_evalue: float,
+    min_pident: float,
+    min_qcov: float,
+    min_tcov: float,
+) -> dict[str, RescueHit]:
+    if path is None or not path.exists():
+        return {}
+
+    lines = path.read_text().splitlines()
+    if not lines:
+        return {}
+
+    header = lines[0].split("\t")
+    required = ["query", "target", "evalue", "bits", "pident", "qcov", "tcov"]
+    if any(col not in header for col in required):
+        raise MtaseMotifError(
+            f"Malformed REBASE search TSV at {path}: missing required columns "
+            + ", ".join(col for col in required if col not in header)
+        )
+    indexes = {col: header.index(col) for col in required}
+
+    best_hits: dict[str, RescueHit] = {}
+    for raw in lines[1:]:
+        if not raw.strip():
+            continue
+        parts = raw.split("\t")
+        if len(parts) <= max(indexes.values()):
+            continue
+        query_id = parts[indexes["query"]]
+        target_id = parts[indexes["target"]]
+        if not query_id or not target_id:
+            continue
+        if not _is_explicit_mtase_rebase_target(target_id):
+            continue
+        try:
+            hit = RescueHit(
+                target=target_id,
+                evalue=float(parts[indexes["evalue"]]),
+                bits=float(parts[indexes["bits"]]),
+                # search_rebase writes pident as a percentage.  In contrast,
+                # coverage fields may also arrive as fractions from external
+                # MMseqs-compatible TSVs.
+                pident=float(parts[indexes["pident"]]),
+                qcov=_percent_if_fraction(float(parts[indexes["qcov"]])),
+                tcov=_percent_if_fraction(float(parts[indexes["tcov"]])),
+            )
+        except ValueError:
+            continue
+        if (
+            hit.evalue > max_evalue
+            or hit.pident < min_pident
+            or hit.qcov < min_qcov
+            or hit.tcov < min_tcov
+        ):
+            continue
+        current = best_hits.get(query_id)
+        if current is None or _rebase_hit_sort_key(hit) < _rebase_hit_sort_key(current):
+            best_hits[query_id] = hit
+    return best_hits
+
+
 def write_named_rebase_subset(rebase_proteins: Path, out_faa: Path) -> int:
     count = 0
     keep = False
@@ -421,6 +617,32 @@ def confidence_from_named_rebase_rescue(hit: RescueHit) -> float:
     if hit.evalue <= 1e-30 and hit.pident >= 80 and hit.qcov >= 85 and hit.tcov >= 85:
         return 0.9
     return 0.8
+
+
+def confidence_from_rebase_candidate(hit: RescueHit) -> float:
+    return confidence_from_named_rebase_rescue(hit)
+
+
+def _rebase_hit_sort_key(hit: RescueHit) -> tuple[float, float, float, float, float]:
+    return (hit.evalue, -hit.bits, -hit.pident, -hit.qcov, -hit.tcov)
+
+
+def _percent_if_fraction(value: float) -> float:
+    if 0 <= value < 1:
+        return value * 100.0
+    return value
+
+
+def _is_explicit_mtase_rebase_target(target_id: str) -> bool:
+    token = target_id.strip().split(maxsplit=1)[0]
+    if token.upper().startswith("REBASE:"):
+        token = token.split(":", 1)[1]
+    # The merged REBASE protein set contains non-MTase roles (for example S.*
+    # specificity proteins, V.* Vsr repair endonucleases, and unprefixed
+    # restriction enzymes such as Eco128I).  Only canonical methyltransferase
+    # names may create a candidate without independent HMM evidence.  M1./M2.
+    # designate multiple MTases belonging to the same RM system.
+    return bool(re.match(r"^M(?:\d+)?\.", token, flags=re.IGNORECASE))
 
 
 def infer_role_flags(hits: list[DomainHit]) -> RoleFlags:
@@ -559,6 +781,16 @@ def classify_type_hint(*, best: DomainHit, flags: RoleFlags, neighborhood: Neigh
     return "unknown"
 
 
+def type_hint_for_rebase_only_candidate(neighborhood: NeighborhoodSummary) -> str:
+    if neighborhood.has_type_i_s and neighborhood.has_type_i_r:
+        return "type_I_like"
+    if neighborhood.has_type_iii_res:
+        return "type_III_like"
+    if neighborhood.has_likely_rease:
+        return "type_II_rm_like"
+    return "type_II_or_orphan_like"
+
+
 def neighborhood_features_text(
     flags: RoleFlags,
     neighborhood: NeighborhoodSummary,
@@ -603,6 +835,23 @@ def neighborhood_features_text(
         features.append(f"dist_rease={neighborhood.min_rease_dist}")
 
     return ";".join(features)
+
+
+def locus_group_id_for(
+    candidate_id: str,
+    candidate_coord: Optional[GeneCoord],
+    neighborhood: NeighborhoodSummary,
+) -> str:
+    if candidate_coord is None:
+        return ""
+    partner_ids = (
+        list(neighborhood.type_i_s_ids)
+        + list(neighborhood.type_i_r_ids)
+        + list(neighborhood.type_iii_res_ids)
+        + list(neighborhood.rease_ids)
+    )
+    group_ids = sorted(set(partner_ids)) or [candidate_id]
+    return f"{candidate_coord.contig}:{'+'.join(group_ids)}"
 
 
 def methylation_hint_for(*, best: DomainHit, flags: RoleFlags, type_hint: str = "") -> str:
@@ -696,10 +945,6 @@ def _is_tigr_mtase_hit(hit: DomainHit) -> bool:
     if _is_type_i_m_hit(hit) or _is_type_iii_mod_hit(hit):
         return True
     return _has_dna_or_rm_mtase_text(text)
-
-
-def _is_methyltransferase_hit(hit: DomainHit) -> bool:
-    return _is_candidate_mtase_hit(hit)
 
 
 def _is_type_i_m_hit(hit: DomainHit) -> bool:
@@ -867,7 +1112,7 @@ def confidence_from_evalue(evalue: float) -> float:
 
 def _row_sort_key(row: dict[str, str]) -> tuple[str, int, str]:
     contig = row.get("contig") or "~"
-    start_raw = row.get("start") or ""
+    start_raw = row.get("start_1based") or ""
     try:
         start = int(start_raw)
     except Exception:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import tempfile
@@ -12,8 +13,14 @@ from typing import Iterator, Optional
 
 from mtase_motif.config import DbLayout
 from mtase_motif.db.base import Provider
-from mtase_motif.db.manifest import ProviderArtifact, ProviderManifest, write_provider_manifest
-from mtase_motif.methylation import normalize_methylation
+from mtase_motif.db.manifest import (
+    ProviderArtifact,
+    ProviderManifest,
+    load_provider_manifest,
+    write_provider_manifest,
+)
+from mtase_motif.methylation import methylation_labels, normalize_methylation
+from mtase_motif.motifs import IUPAC_TO_BASES, normalize_iupac
 from mtase_motif.util import MtaseMotifError, run_cmd, sha256_file, which
 
 
@@ -23,20 +30,11 @@ REMOTE_EMBOSS_URLS: dict[str, str] = {
     "emboss_s.txt": "https://rebase.neb.com/rebase/emboss_s.txt",
 }
 
+REMOTE_WITHREF_URL = "https://rebase.neb.com/rebase/link_withref"
+REMOTE_WITHREF_FILENAME = "withref.txt"
+
 REMOTE_PROTEIN_URLS: tuple[str, ...] = (
     "https://rebase.neb.com/rebase/All_REBASE_Gold_Standards_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_REBASE_Gold_Standards_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_Type_I_M_subunit_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_Type_III_M_subunit_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_Type_IIG_enzyme_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/Type_II_methyltransferase_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/Other_methyltransferase_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_cytosine-5_methyltransferase_genes_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_amino-methyltransferase_genes_subtype_alpha_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_amino-methyltransferase_genes_subtype_beta_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/All_amino-methyltransferase_genes_subtype_gamma_Protein.txt",
-    "ftp://ftp.neb.com/pub/rebase/protein_gold_seqs.txt",
-    "ftp://ftp.neb.com/pub/rebase/protein_seqs.txt",
 )
 
 
@@ -67,6 +65,7 @@ class RebaseProvider(Provider):
         extra_note: Optional[str],
     ) -> ProviderManifest:
         emboss_e, emboss_r, emboss_s, filename_version = _pick_emboss_files(source)
+        withref = _pick_optional_withref_file(source, release_suffix=filename_version)
         release_version = _extract_rebase_version(emboss_e) or _extract_rebase_version(emboss_r)
         release_version = release_version or filename_version
         release_stamp = _extract_rebase_release_stamp(emboss_r)
@@ -83,8 +82,15 @@ class RebaseProvider(Provider):
         shutil.copy2(emboss_r, r_dest)
         shutil.copy2(emboss_s, s_dest)
 
+        withref_dest: Optional[Path] = None
+        withref_records: list[dict[str, str]] = []
+        if withref is not None:
+            withref_dest = raw_dir / withref.name
+            shutil.copy2(withref, withref_dest)
+            withref_records = _parse_withref(withref_dest)
+
         enzymes_tsv = dest_dir / "rebase_enzymes.tsv"
-        records = _parse_emboss(e_dest, r_dest)
+        records = _merge_rebase_records(_parse_emboss(e_dest, r_dest), withref_records)
         _write_rebase_enzymes_tsv(enzymes_tsv, records)
 
         artifacts: list[ProviderArtifact] = [
@@ -108,6 +114,14 @@ class RebaseProvider(Provider):
                 sha256=sha256_file(enzymes_tsv),
             ),
         ]
+        if withref_dest is not None:
+            artifacts.append(
+                ProviderArtifact(
+                    path=str(withref_dest.relative_to(self.layout.db_dir)),
+                    sha256=sha256_file(withref_dest),
+                    url=_source_url_for_path(withref, source_urls=source_urls),
+                )
+            )
 
         proteins_dest, protein_source_urls, proteins_note = _stage_optional_proteins(source, dest_dir)
         protein_map_dest = None
@@ -156,9 +170,22 @@ class RebaseProvider(Provider):
                     emboss_s.resolve().as_uri(),
                 ]
             )
+            if withref is not None:
+                provenance_urls.append(withref.resolve().as_uri())
             provenance_urls.extend(protein_source_urls)
 
         notes: list[str] = ["Parsed EMBOSS files into rebase_enzymes.tsv."]
+        if withref_dest is not None:
+            typed_withref = sum(1 for row in withref_records if row.get("methylation"))
+            notes.append(
+                "Merged REBASE withref methylase metadata "
+                f"({len(withref_records)} records; {typed_withref} with methylation type)."
+            )
+        else:
+            notes.append(
+                "No withref metadata found; methylation types may be incomplete until "
+                "REBASE is re-fetched with withref.txt."
+            )
         if source_urls:
             notes.append("Downloaded REBASE files from remote URLs.")
         if release_version:
@@ -190,6 +217,13 @@ class RebaseProvider(Provider):
 
     def index(self) -> ProviderManifest:
         dest_dir = _latest_version_dir(self._dir)
+        prior_manifest_path = dest_dir / "manifest.json"
+        prior_manifest = (
+            load_provider_manifest(prior_manifest_path)
+            if prior_manifest_path.exists()
+            else ProviderManifest(provider=self.name, version=dest_dir.name, license="REBASE (NEB)")
+        )
+        prior_artifacts = {artifact.path: artifact for artifact in prior_manifest.artifacts}
         proteins = dest_dir / "rebase_proteins.faa"
         if not proteins.exists():
             raise MtaseMotifError(
@@ -239,12 +273,15 @@ class RebaseProvider(Provider):
         artifacts: list[ProviderArtifact] = []
         raw_dir = dest_dir / "raw"
         if raw_dir.exists():
-            for p in sorted(raw_dir.glob("emboss_*")):
+            for p in sorted(raw_dir.iterdir()):
                 if p.is_file():
+                    rel_path = str(p.relative_to(self.layout.db_dir))
+                    prior_artifact = prior_artifacts.get(rel_path)
                     artifacts.append(
                         ProviderArtifact(
-                            path=str(p.relative_to(self.layout.db_dir)),
+                            path=rel_path,
                             sha256=sha256_file(p),
+                            url=prior_artifact.url if prior_artifact is not None else None,
                         )
                     )
         enzymes_tsv = dest_dir / "rebase_enzymes.tsv"
@@ -328,10 +365,12 @@ class RebaseProvider(Provider):
             provider=self.name,
             version=dest_dir.name,
             license="REBASE (NEB)",
+            urls=list(prior_manifest.urls),
             artifacts=artifacts,
             notes=(
                 f"Built {built_index} protein index for rebase_proteins.faa and refreshed "
-                f"rebase_protein_map.tsv and rebase_cluster_labels.tsv ({cluster_label_count} labeled proteins)."
+                "rebase_protein_map.tsv and rebase_cluster_labels.tsv "
+                f"({cluster_label_count} labeled proteins)."
             ),
         )
         write_provider_manifest(dest_dir / "manifest.json", pm)
@@ -339,15 +378,27 @@ class RebaseProvider(Provider):
 
     def status(self) -> dict[str, object]:
         latest = ""
+        latest_dir: Optional[Path] = None
         if self._dir.exists():
             dirs = sorted([p for p in self._dir.iterdir() if p.is_dir()])
             if dirs:
-                latest = dirs[-1].name
+                latest_dir = dirs[-1]
+                latest = latest_dir.name
+        withref_present = bool(
+            latest_dir is not None
+            and (latest_dir / "raw").is_dir()
+            and any((latest_dir / "raw").glob("withref*"))
+        )
+        methylation_coverage = _protein_map_methylation_coverage(
+            latest_dir / "rebase_protein_map.tsv" if latest_dir is not None else None
+        )
         return {
             "provider": self.name,
             "dir": str(self._dir),
             "present": self._dir.exists(),
             "latest_version": latest,
+            "withref_present": withref_present,
+            "methylation_coverage": methylation_coverage,
         }
 
     def validate(self) -> None:
@@ -359,11 +410,50 @@ class RebaseProvider(Provider):
             raise MtaseMotifError(f"Missing parsed enzymes table: {enzymes}")
 
 
+def _protein_map_methylation_coverage(path: Optional[Path]) -> dict[str, int]:
+    counts = {
+        "mapped": 0,
+        "with_motif": 0,
+        "with_methylation": 0,
+        "motif_without_methylation": 0,
+    }
+    if path is None or not path.is_file():
+        return counts
+    lines = path.read_text().splitlines()
+    if not lines:
+        return counts
+    header = lines[0].split("\t")
+    index = {name: idx for idx, name in enumerate(header)}
+    motif_idx = index.get("motif_iupac")
+    methylation_idx = index.get("methylation")
+    for raw in lines[1:]:
+        if not raw:
+            continue
+        parts = raw.split("\t")
+        motif = parts[motif_idx] if motif_idx is not None and motif_idx < len(parts) else ""
+        methylation = (
+            parts[methylation_idx]
+            if methylation_idx is not None and methylation_idx < len(parts)
+            else ""
+        )
+        counts["mapped"] += 1
+        if motif:
+            counts["with_motif"] += 1
+        if methylation:
+            counts["with_methylation"] += 1
+        if motif and not methylation:
+            counts["motif_without_methylation"] += 1
+    return counts
+
+
 def _download_remote_rebase_inputs(dest_dir: Path) -> tuple[list[str], Optional[str]]:
     urls: list[str] = []
     for filename, url in REMOTE_EMBOSS_URLS.items():
         _download_url(url, dest_dir / filename)
         urls.append(url)
+
+    _download_url(REMOTE_WITHREF_URL, dest_dir / REMOTE_WITHREF_FILENAME)
+    urls.append(REMOTE_WITHREF_URL)
 
     protein_urls, proteins_note = _download_remote_proteins(dest_dir)
     if protein_urls:
@@ -427,6 +517,8 @@ def _download_url(url: str, dest: Path) -> None:
 
 def _source_url_for_path(path: Path, *, source_urls: Optional[list[str]]) -> Optional[str]:
     if source_urls:
+        if path.name == REMOTE_WITHREF_FILENAME:
+            return REMOTE_WITHREF_URL
         return REMOTE_EMBOSS_URLS.get(path.name)
     return path.resolve().as_uri()
 
@@ -482,6 +574,34 @@ def _pick_emboss_files(source: Path) -> tuple[Path, Path, Path, str]:
     chosen = complete_groups[chosen_suffix]
     version = chosen_suffix if chosen_suffix.isdigit() else ""
     return chosen["e"], chosen["r"], chosen["s"], version
+
+
+def _pick_optional_withref_file(source: Path, *, release_suffix: str = "") -> Optional[Path]:
+    if not source.is_dir():
+        return None
+
+    preferred = [
+        source / REMOTE_WITHREF_FILENAME,
+        source / "withref",
+        source / "link_withref",
+    ]
+    if release_suffix:
+        preferred.insert(0, source / f"withref.{release_suffix}")
+    for path in preferred:
+        if path.is_file():
+            return path
+
+    candidates = [
+        path
+        for path in sorted(source.glob("withref.*"))
+        if path.is_file() and path.suffix.lower() not in {".doc", ".html"}
+    ]
+    numeric = [path for path in candidates if path.suffix[1:].isdigit()]
+    if numeric:
+        return max(numeric, key=lambda path: int(path.suffix[1:]))
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
 
 
 def _extract_rebase_version(path: Path) -> str:
@@ -615,21 +735,50 @@ def _normalize_rebase_header_id(header: str) -> str:
     return token
 
 
+def _normalize_rebase_header(header: str) -> str:
+    rec_id = _normalize_rebase_header_id(header)
+    motif = _extract_rebase_header_motif(header)
+    if motif:
+        return f"{rec_id} motif={motif}"
+    return rec_id
+
+
+def _extract_rebase_header_motif(header: str) -> str:
+    parts = header.strip().split()
+    if len(parts) < 2:
+        return ""
+
+    for token in parts[1:]:
+        if token.startswith("motif="):
+            return normalize_iupac(token.split("=", 1)[1])
+
+    for token in parts[1:]:
+        clean = token.strip(";,")
+        if not clean or clean.isdigit() or clean.lower() in {"aa", "fragment", "duplicate"}:
+            continue
+        motif = clean.upper()
+        if all(ch in IUPAC_TO_BASES for ch in motif) and any(ch in "ACGTU" for ch in motif):
+            return normalize_iupac(motif)
+        return ""
+    return ""
+
+
 def _normalize_rebase_proteins(source: Path, dest: Path) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     seen_ids: set[str] = set()
-    current_id: Optional[str] = None
+    current_header: Optional[str] = None
     sequence_chunks: list[str] = []
 
     def flush(out_handle) -> None:
-        nonlocal count, current_id, sequence_chunks
-        if current_id is None:
+        nonlocal count, current_header, sequence_chunks
+        if current_header is None:
             return
 
         sequence = "".join(sequence_chunks)
-        rec_id = current_id
-        current_id = None
+        rec_header = current_header
+        rec_id = rec_header.split()[0]
+        current_header = None
         sequence_chunks = []
 
         if not sequence:
@@ -638,7 +787,7 @@ def _normalize_rebase_proteins(source: Path, dest: Path) -> int:
             return
         seen_ids.add(rec_id)
 
-        out_handle.write(f">{rec_id}\n")
+        out_handle.write(f">{rec_header}\n")
         for i in range(0, len(sequence), 60):
             out_handle.write(sequence[i : i + 60] + "\n")
         count += 1
@@ -650,9 +799,9 @@ def _normalize_rebase_proteins(source: Path, dest: Path) -> int:
                 continue
             if line.startswith(">"):
                 flush(fout)
-                current_id = _normalize_rebase_header_id(line[1:]) or f"rebase_seq_{count + 1}"
+                current_header = _normalize_rebase_header(line[1:]) or f"rebase_seq_{count + 1}"
                 continue
-            if current_id is None:
+            if current_header is None:
                 continue
             if line == "<>":
                 continue
@@ -672,21 +821,22 @@ def _merge_normalized_fastas(sources: list[Path], dest: Path) -> int:
 
     with dest.open("w") as fout:
         for source in sources:
-            current_id: Optional[str] = None
+            current_header: Optional[str] = None
             sequence_chunks: list[str] = []
 
             def flush() -> None:
-                nonlocal count, current_id, sequence_chunks
-                if current_id is None:
+                nonlocal count, current_header, sequence_chunks
+                if current_header is None:
                     return
                 sequence = "".join(sequence_chunks)
-                rec_id = current_id
-                current_id = None
+                rec_header = current_header
+                rec_id = rec_header.split()[0]
+                current_header = None
                 sequence_chunks = []
                 if not sequence or rec_id in seen_ids:
                     return
                 seen_ids.add(rec_id)
-                fout.write(f">{rec_id}\n")
+                fout.write(f">{rec_header}\n")
                 for i in range(0, len(sequence), 60):
                     fout.write(sequence[i : i + 60] + "\n")
                 count += 1
@@ -698,9 +848,9 @@ def _merge_normalized_fastas(sources: list[Path], dest: Path) -> int:
                         continue
                     if line.startswith(">"):
                         flush()
-                        current_id = line[1:].strip()
+                        current_header = line[1:].strip()
                         continue
-                    if current_id is None:
+                    if current_header is None:
                         continue
                     sequence_chunks.append(line)
                 flush()
@@ -760,12 +910,118 @@ def _parse_emboss(emboss_e: Path, emboss_r: Path) -> list[dict[str, str]]:
                 "recognition_seq_iupac": pattern,
                 "methylation": normalize_methylation(methylation),
                 "methylation_raw": methylation,
+                "methylation_source": "rebase_emboss" if methylation else "",
+                "methylation_conflict": "",
                 "evidence": "rebase_emboss",
                 "organism": organism,
             }
         )
 
     return records
+
+
+def _parse_withref(path: Path) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    enzyme_id = ""
+    recognition_raw = ""
+    methylation_raw = ""
+
+    def flush() -> None:
+        nonlocal enzyme_id, recognition_raw, methylation_raw
+        if not enzyme_id:
+            return
+        methylation = (
+            normalize_methylation(methylation_raw)
+            if methylation_labels(methylation_raw)
+            else ""
+        )
+        records.append(
+            {
+                "enzyme_id": enzyme_id,
+                "names": enzyme_id,
+                "type": "unknown",
+                "recognition_seq_iupac": normalize_iupac(recognition_raw),
+                "methylation": methylation,
+                "methylation_raw": methylation_raw,
+                "methylation_source": "rebase_withref_exact" if methylation else "",
+                "methylation_conflict": "",
+                "evidence": "rebase_withref",
+            }
+        )
+        enzyme_id = ""
+        recognition_raw = ""
+        methylation_raw = ""
+
+    with path.open(errors="ignore") as handle:
+        for raw in handle:
+            line = raw.rstrip("\r\n")
+            if line.startswith("<1>"):
+                flush()
+                enzyme_id = line[3:].strip()
+            elif line.startswith("<5>"):
+                recognition_raw = line[3:].strip()
+            elif line.startswith("<6>"):
+                methylation_raw = line[3:].strip()
+    flush()
+    return records
+
+
+def _merge_rebase_records(
+    emboss_records: list[dict[str, str]],
+    withref_records: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {}
+    for source_records in (emboss_records, withref_records):
+        for incoming in source_records:
+            enzyme_id = incoming.get("enzyme_id", "").strip()
+            if not enzyme_id:
+                continue
+            current = merged.get(enzyme_id)
+            if current is None:
+                merged[enzyme_id] = dict(incoming)
+                continue
+
+            current["names"] = _merge_csv_values(
+                current.get("names", ""), incoming.get("names", "")
+            )
+            incoming_motif = normalize_iupac(incoming.get("recognition_seq_iupac", ""))
+            if incoming_motif:
+                current["recognition_seq_iupac"] = incoming_motif
+
+            incoming_methylation = normalize_methylation(incoming.get("methylation", ""))
+            current_methylation = normalize_methylation(current.get("methylation", ""))
+            if incoming_methylation:
+                if current_methylation and current_methylation != incoming_methylation:
+                    current["methylation_conflict"] = _merge_semicolon_values(
+                        current.get("methylation_conflict", ""),
+                        f"{current.get('methylation_source', 'unknown')}={current_methylation}",
+                        f"{incoming.get('methylation_source', 'unknown')}={incoming_methylation}",
+                    )
+                current["methylation"] = incoming_methylation
+                current["methylation_raw"] = incoming.get("methylation_raw", "")
+                current["methylation_source"] = incoming.get("methylation_source", "")
+
+            current["evidence"] = _merge_semicolon_values(
+                current.get("evidence", ""), incoming.get("evidence", "")
+            )
+            if current.get("type", "") in {"", "unknown"} and incoming.get("type", ""):
+                current["type"] = incoming["type"]
+
+    return [merged[key] for key in sorted(merged)]
+
+
+def _merge_csv_values(*values: str) -> str:
+    parts: list[str] = []
+    for value in values:
+        parts.extend(part.strip() for part in value.split(",") if part.strip())
+    return ",".join(dict.fromkeys(parts))
+
+
+def _merge_semicolon_values(*values: str) -> str:
+    parts: list[str] = []
+    for value in values:
+        parts.extend(part.strip() for part in value.split(";") if part.strip())
+    return ";".join(dict.fromkeys(parts))
 
 
 def _write_rebase_enzymes_tsv(path: Path, records: list[dict[str, str]]) -> None:
@@ -777,6 +1033,8 @@ def _write_rebase_enzymes_tsv(path: Path, records: list[dict[str, str]]) -> None
         "recognition_seq_iupac",
         "methylation",
         "methylation_raw",
+        "methylation_source",
+        "methylation_conflict",
         "evidence",
     ]
     with path.open("w") as f:
@@ -800,6 +1058,10 @@ def _load_rebase_enzymes_tsv(path: Path) -> list[dict[str, str]]:
         methylation_raw = rec.get("methylation_raw", "") or rec.get("methylation", "")
         rec["methylation_raw"] = methylation_raw
         rec["methylation"] = normalize_methylation(rec.get("methylation", ""))
+        rec["methylation_source"] = rec.get("methylation_source", "") or (
+            rec.get("evidence", "") if rec["methylation"] else ""
+        )
+        rec["methylation_conflict"] = rec.get("methylation_conflict", "")
         records.append(rec)
     return records
 
@@ -813,6 +1075,8 @@ def _write_rebase_protein_map(path: Path, *, rows: list[dict[str, str]]) -> int:
         "methylation",
         "methylation_raw",
         "mapping_method",
+        "methylation_source",
+        "methylation_conflict",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
@@ -847,20 +1111,40 @@ def _build_rebase_protein_map(
                 alias_index.setdefault(key, []).append((rec, alias, method))
 
     rows: list[dict[str, str]] = []
+    header_motifs = dict(_iter_rebase_protein_header_motifs(proteins_faa))
     for protein_id in _iter_rebase_protein_ids(proteins_faa):
         match = _match_rebase_protein_id(protein_id, alias_index)
         if match is None:
+            header_motif = header_motifs.get(protein_id, "")
+            if not header_motif:
+                continue
+            rows.append(
+                {
+                    "protein_id": protein_id,
+                    "enzyme_id": protein_id,
+                    "matched_name": protein_id,
+                    "motif_iupac": header_motif,
+                    "methylation": "",
+                    "methylation_raw": "",
+                    "mapping_method": "protein_header",
+                    "methylation_source": "",
+                    "methylation_conflict": "",
+                }
+            )
             continue
         rec, matched_name, method = match
+        motif_iupac = rec.get("recognition_seq_iupac", "") or header_motifs.get(protein_id, "")
         rows.append(
             {
                 "protein_id": protein_id,
                 "enzyme_id": rec.get("enzyme_id", ""),
                 "matched_name": matched_name,
-                "motif_iupac": rec.get("recognition_seq_iupac", ""),
+                "motif_iupac": motif_iupac,
                 "methylation": normalize_methylation(rec.get("methylation", "")),
                 "methylation_raw": rec.get("methylation_raw", "") or rec.get("methylation", ""),
                 "mapping_method": method,
+                "methylation_source": rec.get("methylation_source", ""),
+                "methylation_conflict": rec.get("methylation_conflict", ""),
             }
         )
     rows.sort(key=lambda row: (row["protein_id"], row["enzyme_id"], row["mapping_method"]))
@@ -868,15 +1152,20 @@ def _build_rebase_protein_map(
 
 
 def _iter_rebase_protein_ids(path: Path) -> list[str]:
-    ids: list[str] = []
+    return [protein_id for protein_id, _motif in _iter_rebase_protein_header_motifs(path)]
+
+
+def _iter_rebase_protein_header_motifs(path: Path) -> list[tuple[str, str]]:
+    records: list[tuple[str, str]] = []
     with path.open(errors="ignore") as f:
         for raw in f:
             if not raw.startswith(">"):
                 continue
-            protein_id = _normalize_rebase_header_id(raw[1:])
+            header = raw[1:].strip()
+            protein_id = _normalize_rebase_header_id(header)
             if protein_id:
-                ids.append(protein_id)
-    return ids
+                records.append((protein_id, _extract_rebase_header_motif(header)))
+    return records
 
 
 def _write_rebase_motif_proteins(
@@ -1072,17 +1361,37 @@ def _blast_duplicate_cluster_representatives(
         with query_faa.open("w") as f:
             for cluster in pending_clusters:
                 f.write(f">{cluster['cluster_id']}\n{cluster['sequence']}\n")
+        blast_threads = _rebase_cluster_blast_threads()
+        target_args = ["-subject", str(motif_proteins_faa)]
+        makeblastdb_exe = which("makeblastdb")
+        if makeblastdb_exe is not None:
+            motif_db = Path(tmpdir) / "motif_proteins"
+            run_cmd(
+                [
+                    makeblastdb_exe,
+                    "-in",
+                    str(motif_proteins_faa),
+                    "-dbtype",
+                    "prot",
+                    "-out",
+                    str(motif_db),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            target_args = ["-db", str(motif_db)]
         proc = run_cmd(
             [
                 blastp_exe,
                 "-query",
                 str(query_faa),
-                "-subject",
-                str(motif_proteins_faa),
+                *target_args,
                 "-max_target_seqs",
                 "10",
                 "-max_hsps",
                 "1",
+                "-num_threads",
+                str(blast_threads),
                 "-outfmt",
                 "6 qseqid sseqid evalue bitscore pident qcovs slen length",
             ],
@@ -1118,6 +1427,23 @@ def _blast_duplicate_cluster_representatives(
             }
         )
     return hits_by_cluster
+
+
+def _rebase_cluster_blast_threads() -> int:
+    raw = os.environ.get("MTASE_MOTIF_REBASE_CLUSTER_BLAST_THREADS")
+    if raw:
+        try:
+            threads = int(raw)
+        except ValueError as exc:
+            raise MtaseMotifError(
+                "MTASE_MOTIF_REBASE_CLUSTER_BLAST_THREADS must be an integer >= 1"
+            ) from exc
+        if threads < 1:
+            raise MtaseMotifError(
+                "MTASE_MOTIF_REBASE_CLUSTER_BLAST_THREADS must be an integer >= 1"
+            )
+        return threads
+    return max(1, min(8, os.cpu_count() or 1))
 
 
 def _choose_duplicate_neighbor_label(

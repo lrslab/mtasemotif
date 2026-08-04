@@ -8,7 +8,6 @@ from mtase_motif.motifs import (
     normalize_iupac,
     reverse_complement_iupac,
 )
-from mtase_motif.panel import reverse_complement
 
 
 def can_use_exact_iupac_fallback(motif_iupac: str, *, max_degeneracy: int = 256) -> bool:
@@ -48,7 +47,7 @@ def write_exact_iupac_fimo(
                     )
                 if minus:
                     out.write(
-                        f"{motif_id}\t\t{seq_name}\t{start}\t{stop}\t-\t0\t1\t1\t{reverse_complement(window)}\n"
+                        f"{motif_id}\t\t{seq_name}\t{start}\t{stop}\t-\t0\t1\t1\t{reverse_complement_iupac(window)}\n"
                     )
 
 

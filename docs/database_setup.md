@@ -16,6 +16,14 @@ mtase-motif db status
 
 Default DB directory: `~/.cache/mtase-motif/db`
 
+The default online REBASE fetch uses the compact, motif-labeled Gold Standards
+protein set and the `withref` catalogue. The latter supplies exact raw
+methylation annotations such as `2(6)`, normalized to m6A. This keeps first-time
+setup and whole-proteome searches fast while providing both motif and
+methylation-type metadata. To use a larger REBASE protein collection, download
+the desired `*_Protein.txt` files separately and import their directory with
+`--source` as described below.
+
 ## Offline Or Local Mirror Setup
 
 Use `--source` when you already have local copies of the database payloads:
@@ -28,7 +36,10 @@ mtase-motif db fetch rebase --source /path/to/rebase_emboss_dir
 Offline REBASE note: `db fetch rebase --source ...` only stages the normalized
 REBASE tables. You still need `rebase_proteins.faa` or one or more REBASE
 `*_Protein.txt` protein dumps in the source directory before `mtase-motif db
-index` can build the REBASE protein search index.
+index` can build the REBASE protein search index. Include `withref.txt`,
+`withref`, `link_withref`, or the matching numbered `withref.<release>` file to
+retain exact methylation types. Without it motif transfer still works, but
+`mtase-motif doctor` reports reduced methylation metadata coverage.
 
 Optional TIGRFAMs import is local-source-only and always requires `--source`.
 The conda environment supplies HMMER, but it does not download the TIGRFAMs
@@ -67,7 +78,8 @@ mtase-motif db status
 
 ## What Gets Stored Locally
 
+- `manifest.json`: database schema/version metadata and the active provider registry
 - `hmms/pfam/`: curated Pfam subset plus `hmmpress` outputs
 - `hmms/tigrfams/`: optional TIGRFAM subset plus `hmmpress` outputs
-- `rebase/<version>/`: normalized REBASE tables, protein FASTA, and local search indexes
-- `manifests/`: provider metadata used by `db status`
+- `rebase/<version>/`: normalized REBASE tables (including methylation provenance), protein FASTA, and local search indexes
+- `manifests/`: per-provider source URLs, versions, licenses, artifact hashes, and index metadata used by `db status`

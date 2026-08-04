@@ -28,23 +28,61 @@ IUPAC_TO_BASES: dict[str, set[str]] = {
 _COMPLEMENT: dict[str, str] = {"A": "T", "C": "G", "G": "C", "T": "A"}
 _BASES: tuple[str, ...] = ("A", "C", "G", "T")
 
+_UNKNOWN_MOTIF_VALUES = {
+    "?",
+    "N/A",
+    "NONE",
+    "NOT KNOWN",
+    "UNKNOWN",
+    "UNDETERMINED",
+}
+_OFFSET_ANNOTATION_RE = re.compile(
+    r"[([{]\s*[+-]?\d+\s*(?:/\s*[+-]?\d+\s*)?[)\]}]"
+)
+_STRAND_END_RE = re.compile(r"[53]\s*['\N{PRIME}]")
+
 _BASESET_TO_IUPAC: dict[frozenset[str], str] = {}
 for _sym in ("A", "C", "G", "T", "R", "Y", "S", "W", "K", "M", "B", "D", "H", "V", "N"):
     _BASESET_TO_IUPAC[frozenset(IUPAC_TO_BASES[_sym])] = _sym
 
 
 def normalize_iupac(seq: str) -> str:
+    text = seq.strip().upper()
+    if not text or text in _UNKNOWN_MOTIF_VALUES:
+        return ""
+
+    # REBASE and enzyme catalogues commonly append cleavage offsets (for
+    # example ``GGTCTC(1/5)``) or 5'/3' strand labels.  These annotations are
+    # not recognition-sequence positions and must not become spurious Ns.
+    text = _OFFSET_ANNOTATION_RE.sub("", text)
+    text = _STRAND_END_RE.sub("", text)
+
     out: list[str] = []
-    for ch in seq.upper():
-        if ch in IUPAC_TO_BASES:
+    for ch in text:
+        if ch == "U":
+            out.append("T")
+        elif ch in IUPAC_TO_BASES:
             out.append(ch)
+        elif ch == "X":
+            out.append("N")
         elif ch in {"^", "/", "(", ")", "[", "]", "{", "}", "-", "_"}:
             continue
         elif ch.isspace():
             continue
         else:
-            out.append("N")
+            # Silently turning arbitrary catalogue text such as ``unknown``
+            # into an IUPAC sequence creates false motif calls.  Only X has a
+            # conventional unknown-base interpretation; other characters
+            # invalidate the value.
+            return ""
     return "".join(out)
+
+
+def is_informative_iupac(seq: str) -> bool:
+    """Return whether *seq* constrains at least one recognition position."""
+
+    norm = normalize_iupac(seq)
+    return bool(norm) and any(ch != "N" for ch in norm)
 
 
 def iupac_to_pwm(seq: str) -> list[list[float]]:
@@ -88,6 +126,50 @@ def matches_iupac_sequence(seq: str, motif_iupac: str) -> bool:
         if base not in IUPAC_TO_BASES.get(sym, IUPAC_TO_BASES["N"]):
             return False
     return True
+
+
+def iupac_motif_mismatch_count(
+    seq_a: str,
+    seq_b: str,
+    *,
+    max_spacer_delta: int = 0,
+) -> int | None:
+    """Return the best IUPAC incompatibility count across orientations.
+
+    Ambiguous symbols match when their base sets overlap. For bipartite motifs,
+    the central N-run may differ by up to ``max_spacer_delta`` bases.
+    """
+
+    norm_a = normalize_iupac(seq_a)
+    norm_b = normalize_iupac(seq_b)
+    if not norm_a or not norm_b:
+        return None
+
+    counts: list[int] = []
+    for oriented_b in dict.fromkeys([norm_b, reverse_complement_iupac(norm_b)]):
+        count = _iupac_mismatch_count_oriented(
+            norm_a,
+            oriented_b,
+            max_spacer_delta=max_spacer_delta,
+        )
+        if count is not None:
+            counts.append(count)
+    return min(counts) if counts else None
+
+
+def motifs_near_match(
+    seq_a: str,
+    seq_b: str,
+    *,
+    max_mismatches: int = 1,
+    max_spacer_delta: int = 1,
+) -> bool:
+    mismatch_count = iupac_motif_mismatch_count(
+        seq_a,
+        seq_b,
+        max_spacer_delta=max_spacer_delta,
+    )
+    return mismatch_count is not None and mismatch_count <= max_mismatches
 
 
 def write_meme_pwm(path: Path, *, motif_id: str, motif_iupac: str) -> None:
@@ -197,6 +279,60 @@ def infer_mod_position(seq: str, methylation: str) -> int | None:
     if len(matching_positions) != 1:
         return None
     return matching_positions[0]
+
+
+def _iupac_mismatch_count_oriented(
+    seq_a: str,
+    seq_b: str,
+    *,
+    max_spacer_delta: int,
+) -> int | None:
+    if len(seq_a) == len(seq_b):
+        return _iupac_mismatch_count_equal_width(seq_a, seq_b)
+    return _iupac_mismatch_count_bipartite(
+        seq_a,
+        seq_b,
+        max_spacer_delta=max_spacer_delta,
+    )
+
+
+def _iupac_mismatch_count_equal_width(seq_a: str, seq_b: str) -> int:
+    mismatches = 0
+    for sym_a, sym_b in zip(seq_a, seq_b):
+        bases_a = IUPAC_TO_BASES.get(sym_a, IUPAC_TO_BASES["N"])
+        bases_b = IUPAC_TO_BASES.get(sym_b, IUPAC_TO_BASES["N"])
+        if not bases_a & bases_b:
+            mismatches += 1
+    return mismatches
+
+
+def _iupac_mismatch_count_bipartite(
+    seq_a: str,
+    seq_b: str,
+    *,
+    max_spacer_delta: int,
+) -> int | None:
+    parsed_a = _split_bipartite_n_run(seq_a)
+    parsed_b = _split_bipartite_n_run(seq_b)
+    if parsed_a is None or parsed_b is None:
+        return None
+    left_a, spacer_a, right_a = parsed_a
+    left_b, spacer_b, right_b = parsed_b
+    if abs(spacer_a - spacer_b) > max_spacer_delta:
+        return None
+    if len(left_a) != len(left_b) or len(right_a) != len(right_b):
+        return None
+    return _iupac_mismatch_count_equal_width(left_a, left_b) + _iupac_mismatch_count_equal_width(
+        right_a,
+        right_b,
+    )
+
+
+def _split_bipartite_n_run(seq: str) -> tuple[str, int, str] | None:
+    match = re.fullmatch(r"([^N]+)(N{2,})([^N]+)", seq)
+    if match is None:
+        return None
+    return match.group(1), len(match.group(2)), match.group(3)
 
 
 def _complement_bases(bases: set[str]) -> set[str]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 
 _LABEL_ORDER = ("m5C", "m6A", "m4C")
@@ -44,3 +45,24 @@ def normalize_methylation(value: str) -> str:
     if not labels:
         return text
     return "/".join(label for label in _LABEL_ORDER if label in labels)
+
+
+def methylation_position(value: str, *, motif_length: Optional[int] = None) -> Optional[int]:
+    """Return a unique 1-based modified-base position from REBASE notation.
+
+    Examples include ``2(6)`` for the second base carrying m6A and ``2(5)``
+    for m5C. Unknown positions such as ``?(6)`` and records containing more
+    than one distinct numeric position intentionally remain unresolved.
+    """
+
+    positions = {
+        int(position)
+        for position, _modification in re.findall(r"(\d+|\?)\s*\(([456])\)", value)
+        if position != "?"
+    }
+    if len(positions) != 1:
+        return None
+    position = next(iter(positions))
+    if position <= 0 or (motif_length is not None and position > motif_length):
+        return None
+    return position

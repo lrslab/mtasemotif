@@ -15,6 +15,12 @@ from mtase_motif.motifs import (
     reverse_complement_iupac,
 )
 from mtase_motif.qc import can_use_exact_iupac_fallback, parse_fimo_hits, write_exact_iupac_fimo
+from mtase_motif.result_schema import (
+    SUMMARY_RESULT_DERIVED_COLS,
+    candidate_field,
+    copy_summary_evidence_fields,
+    write_tsv,
+)
 from mtase_motif.util import MtaseMotifError
 
 
@@ -48,6 +54,7 @@ SUMMARY_COLS = [
     "density_per_mb",
     "warnings",
     "evidence_method",
+    *SUMMARY_RESULT_DERIVED_COLS,
 ]
 
 
@@ -62,6 +69,8 @@ def scan_and_summarize(
     pwm_path: Optional[Path] = None,
     out_fimo: Optional[Path] = None,
     out_qc: Optional[Path] = None,
+    artifacts_dir: Optional[Path] = None,
+    work_dir: Optional[Path] = None,
     fimo_thresh: float = 1e-4,
     bg_order: int = 0,
 ) -> list[dict[str, str]]:
@@ -75,11 +84,11 @@ def scan_and_summarize(
         if motifs_tsv is None:
             raise MtaseMotifError("motifs_tsv is required when candidate_id is not set")
 
-    out_dir = out_summary.parent
-    work_dir = out_dir / "work" / "fimo"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = artifacts_dir or out_summary.parent
+    fimo_work_dir = work_dir or out_summary.parent / "work" / "fimo"
+    fimo_work_dir.mkdir(parents=True, exist_ok=True)
 
-    bg_file = work_dir / "bg.txt"
+    bg_file = fimo_work_dir / "bg.txt"
     genome_len = genome_length(genome_fa)
     if bg_order == 0:
         write_bgfile(bg_file, genome_base_freqs(genome_fa))
@@ -115,9 +124,13 @@ def scan_and_summarize(
         hint_motif = normalize_iupac(motif.get("hint_motif_iupac", ""))
         evidence_method = motif.get("method", "")
         motif_conf = motif.get("confidence", "")
-        type_hint = candidate.get("type_hint", "")
+        methylation_support_state = motif.get("methylation_support_state", "")
+        architecture_agreement = motif.get("motif_architecture_agreement", "")
+        type_hint = candidate_field(candidate, "candidate_type_hint")
         candidate_methylation_hint = candidate.get("methylation_hint", "")
-        candidate_confidence = candidate.get("confidence", "")
+        candidate_confidence = candidate_field(
+            candidate, "candidate_evidence_score"
+        )
         predicted_motif_canonical = motif.get("motif_canonical_iupac", "") or canonicalize_iupac_orientation(
             motif_iupac
         )
@@ -161,6 +174,10 @@ def scan_and_summarize(
             is_palindromic = is_palindromic_iupac(motif_iupac)
             if is_type_ii_like(type_hint) and not is_palindromic:
                 warnings.append("type_ii_non_palindromic")
+            if methylation_support_state == "contradicted":
+                warnings.append("methylation_support_contradiction")
+            if architecture_agreement == "inconsistent":
+                warnings.append("motif_architecture_inconsistent")
 
             qc_path = out_qc if candidate_mode else out_dir / cid / "qc" / "qc.json"
             write_qc_json(
@@ -191,12 +208,11 @@ def scan_and_summarize(
                 warnings=warnings,
             )
 
-        rows.append(
-            {
+        summary_row = {
                 "candidate_id": cid,
                 "contig": candidate.get("contig", ""),
-                "start": candidate.get("start", ""),
-                "end": candidate.get("end", ""),
+                "start": candidate_field(candidate, "start_1based"),
+                "end": candidate_field(candidate, "end_1based"),
                 "strand": candidate.get("strand", ""),
                 "type_hint": type_hint,
                 "candidate_methylation_hint": candidate_methylation_hint,
@@ -222,7 +238,8 @@ def scan_and_summarize(
                 "warnings": ";".join(warnings),
                 "evidence_method": evidence_method,
             }
-        )
+        summary_row.update(copy_summary_evidence_fields(motif, candidate))
+        rows.append(summary_row)
 
     rows.sort(key=lambda row: (row.get("contig") or "~", _safe_int(row.get("start")), row["candidate_id"]))
     write_summary_rows(out_summary, SUMMARY_COLS, rows)
@@ -390,11 +407,7 @@ def write_qc_json(
 
 
 def write_summary_rows(path: Path, cols: list[str], rows: list[dict[str, str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as handle:
-        handle.write("\t".join(cols) + "\n")
-        for row in rows:
-            handle.write("\t".join(row.get(col, "") for col in cols) + "\n")
+    write_tsv(path, cols, rows)
 
 
 def _safe_int(value: Optional[str]) -> int:
