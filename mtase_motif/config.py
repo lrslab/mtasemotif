@@ -223,6 +223,7 @@ class RunConfig:
     list_loci: bool = False
     keep_work: bool = False
     methylation_support_tsv: Optional[Path] = None
+    known_motifs_tsv: Optional[Path] = None
     methylation_rescue_unresolved: bool = False
     rebase_search_backend: str = "auto"
     motif_sensitivity: str = "balanced"
@@ -284,6 +285,9 @@ class RunConfig:
             keep_work=bool(self.keep_work),
             methylation_support_tsv=expand_path(self.methylation_support_tsv)
             if self.methylation_support_tsv
+            else None,
+            known_motifs_tsv=expand_path(self.known_motifs_tsv)
+            if self.known_motifs_tsv
             else None,
             methylation_rescue_unresolved=bool(self.methylation_rescue_unresolved),
             rebase_search_backend=rebase_search_backend,

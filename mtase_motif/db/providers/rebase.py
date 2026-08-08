@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from mtase_motif.config import DbLayout
 from mtase_motif.db.base import Provider
@@ -36,6 +36,18 @@ REMOTE_WITHREF_FILENAME = "withref.txt"
 REMOTE_PROTEIN_URLS: tuple[str, ...] = (
     "https://rebase.neb.com/rebase/All_REBASE_Gold_Standards_Protein.txt",
 )
+
+REMOTE_EXPANDED_PROTEIN_URLS: dict[str, str] = {
+    "protein_mini_reg_seqs.txt": (
+        "ftp://ftp.neb.com/pub/rebase/protein_mini_reg_seqs.txt"
+    ),
+    "All_Type_III_M_subunit_genes_Protein.txt": (
+        "ftp://ftp.neb.com/pub/rebase/All_Type_III_M_subunit_genes_Protein.txt"
+    ),
+    "All_Type_III_R_subunit_genes_Protein.txt": (
+        "ftp://ftp.neb.com/pub/rebase/All_Type_III_R_subunit_genes_Protein.txt"
+    ),
+}
 
 
 class RebaseProvider(Provider):
@@ -124,6 +136,9 @@ class RebaseProvider(Provider):
             )
 
         proteins_dest, protein_source_urls, proteins_note = _stage_optional_proteins(source, dest_dir)
+        expanded_paths, expanded_source_urls, expanded_note = _stage_expanded_proteins(
+            source, dest_dir
+        )
         protein_map_dest = None
         motif_proteins_dest = None
         if proteins_dest is not None:
@@ -160,6 +175,13 @@ class RebaseProvider(Provider):
                     sha256=sha256_file(motif_proteins_dest),
                 )
             )
+        for expanded_path in expanded_paths:
+            artifacts.append(
+                ProviderArtifact(
+                    path=str(expanded_path.relative_to(self.layout.db_dir)),
+                    sha256=sha256_file(expanded_path),
+                )
+            )
 
         provenance_urls = list(source_urls or [])
         if not provenance_urls:
@@ -173,6 +195,7 @@ class RebaseProvider(Provider):
             if withref is not None:
                 provenance_urls.append(withref.resolve().as_uri())
             provenance_urls.extend(protein_source_urls)
+            provenance_urls.extend(expanded_source_urls)
 
         notes: list[str] = ["Parsed EMBOSS files into rebase_enzymes.tsv."]
         if withref_dest is not None:
@@ -192,6 +215,8 @@ class RebaseProvider(Provider):
             notes.append(f"REBASE version {release_version}.")
         if proteins_note:
             notes.append(proteins_note)
+        if expanded_note:
+            notes.append(expanded_note)
         if protein_map_dest is not None:
             notes.append(f"Built rebase_protein_map.tsv ({map_count} mapped proteins).")
         if motif_proteins_dest is not None:
@@ -269,6 +294,49 @@ class RebaseProvider(Provider):
             built_index = "blast"
         else:
             raise MtaseMotifError("Neither mmseqs nor makeblastdb found in PATH (need one for indexing)")
+
+        expanded_dir = dest_dir / "expanded"
+        expanded_fastas = {
+            "characterized_mtases": expanded_dir / "characterized_mtases.faa",
+            "type_iii_m": expanded_dir / "type_iii_m.faa",
+            "type_iii_r": expanded_dir / "type_iii_r.faa",
+        }
+        for index_name, expanded_fasta in expanded_fastas.items():
+            if not expanded_fasta.is_file():
+                continue
+            if built_index == "mmseqs":
+                expanded_mmseqs_dir = expanded_dir / "mmseqs"
+                expanded_mmseqs_dir.mkdir(parents=True, exist_ok=True)
+                expanded_prefix = expanded_mmseqs_dir / index_name
+                expanded_tmp = expanded_mmseqs_dir / f"tmp_{index_name}"
+                expanded_tmp.mkdir(parents=True, exist_ok=True)
+                run_cmd(
+                    [mmseqs, "createdb", str(expanded_fasta), str(expanded_prefix)],
+                    check=True,
+                    capture_output=False,
+                )
+                run_cmd(
+                    [mmseqs, "createindex", str(expanded_prefix), str(expanded_tmp)],
+                    check=True,
+                    capture_output=False,
+                )
+            else:
+                expanded_blast_dir = expanded_dir / "blast"
+                expanded_blast_dir.mkdir(parents=True, exist_ok=True)
+                expanded_prefix = expanded_blast_dir / index_name
+                run_cmd(
+                    [
+                        makeblastdb,
+                        "-in",
+                        str(expanded_fasta),
+                        "-dbtype",
+                        "prot",
+                        "-out",
+                        str(expanded_prefix),
+                    ],
+                    check=True,
+                    capture_output=False,
+                )
 
         artifacts: list[ProviderArtifact] = []
         raw_dir = dest_dir / "raw"
@@ -360,6 +428,23 @@ class RebaseProvider(Provider):
                             sha256=sha256_file(p),
                         )
                     )
+        if expanded_dir.is_dir():
+            existing_artifact_paths = {artifact.path for artifact in artifacts}
+            for p in sorted(expanded_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel_path = str(p.relative_to(self.layout.db_dir))
+                if rel_path in existing_artifact_paths:
+                    continue
+                prior_artifact = prior_artifacts.get(rel_path)
+                artifacts.append(
+                    ProviderArtifact(
+                        path=rel_path,
+                        sha256=sha256_file(p),
+                        url=prior_artifact.url if prior_artifact is not None else None,
+                    )
+                )
+                existing_artifact_paths.add(rel_path)
 
         pm = ProviderManifest(
             provider=self.name,
@@ -370,7 +455,8 @@ class RebaseProvider(Provider):
             notes=(
                 f"Built {built_index} protein index for rebase_proteins.faa and refreshed "
                 "rebase_protein_map.tsv and rebase_cluster_labels.tsv "
-                f"({cluster_label_count} labeled proteins)."
+                f"({cluster_label_count} labeled proteins); indexed available expanded "
+                "characterized/Type III datasets."
             ),
         )
         write_provider_manifest(dest_dir / "manifest.json", pm)
@@ -456,12 +542,39 @@ def _download_remote_rebase_inputs(dest_dir: Path) -> tuple[list[str], Optional[
     urls.append(REMOTE_WITHREF_URL)
 
     protein_urls, proteins_note = _download_remote_proteins(dest_dir)
-    if protein_urls:
-        urls.extend(protein_urls)
-        return urls, proteins_note
+    urls.extend(protein_urls)
+    expanded_urls, expanded_note = _download_remote_expanded_proteins(dest_dir)
+    urls.extend(expanded_urls)
+    notes: list[str] = []
+    if proteins_note:
+        notes.append(proteins_note)
+    else:
+        notes.append("Could not auto-download REBASE proteins FASTA from known endpoints.")
+    if expanded_note:
+        notes.append(expanded_note)
+    else:
+        notes.append(
+            "Could not auto-download expanded characterized/Type III protein sets; "
+            "--known-motifs will remain unavailable."
+        )
+    return urls, " ".join(notes)
+
+
+def _download_remote_expanded_proteins(
+    dest_dir: Path,
+) -> tuple[list[str], Optional[str]]:
+    used_urls: list[str] = []
+    for filename, url in REMOTE_EXPANDED_PROTEIN_URLS.items():
+        try:
+            _download_url(url, dest_dir / filename)
+            used_urls.append(url)
+        except MtaseMotifError:
+            (dest_dir / filename).unlink(missing_ok=True)
+    if not used_urls:
+        return [], None
     return (
-        urls,
-        "Could not auto-download REBASE proteins FASTA from known endpoints.",
+        used_urls,
+        f"Downloaded {len(used_urls)} expanded REBASE protein set(s) for motif-first linking.",
     )
 
 
@@ -686,6 +799,115 @@ def _stage_optional_proteins(
     return proteins_dest, source_urls, note
 
 
+def _stage_expanded_proteins(
+    source_dir: Path,
+    dest_dir: Path,
+) -> tuple[list[Path], list[str], Optional[str]]:
+    if not source_dir.is_dir():
+        return [], [], None
+
+    expanded_dir = dest_dir / "expanded"
+    specifications: tuple[
+        tuple[str, tuple[str, ...], Optional[Callable[[str], bool]]], ...
+    ] = (
+        (
+            "characterized_mtases.faa",
+            (
+                "characterized_mtases.faa",
+                "protein_mini_reg_seqs.txt",
+                "protein_mini_reg.faa",
+            ),
+            _is_methyltransferase_header,
+        ),
+        (
+            "type_iii_m.faa",
+            (
+                "type_iii_m.faa",
+                "All_Type_III_M_subunit_genes_Protein.txt",
+                "all_type_iii_m.faa",
+            ),
+            None,
+        ),
+        (
+            "type_iii_r.faa",
+            (
+                "type_iii_r.faa",
+                "All_Type_III_R_subunit_genes_Protein.txt",
+                "all_type_iii_r.faa",
+            ),
+            None,
+        ),
+    )
+    staged: list[Path] = []
+    source_urls: list[str] = []
+    counts: list[str] = []
+    for dest_name, source_names, predicate in specifications:
+        source = next(
+            (source_dir / name for name in source_names if (source_dir / name).is_file()),
+            None,
+        )
+        if source is None:
+            continue
+        destination = expanded_dir / dest_name
+        count = _normalize_rebase_proteins(
+            source,
+            destination,
+            include_header=predicate,
+        )
+        if count <= 0:
+            destination.unlink(missing_ok=True)
+            continue
+        staged.append(destination)
+        source_urls.append(source.resolve().as_uri())
+        counts.append(f"{dest_name}={count}")
+
+    characterized = expanded_dir / "characterized_mtases.faa"
+    if characterized.is_file():
+        map_path = expanded_dir / "characterized_mtase_map.tsv"
+        _write_characterized_mtase_map(map_path, characterized)
+        staged.append(map_path)
+    if not staged:
+        return [], [], None
+    return (
+        staged,
+        source_urls,
+        "Staged expanded REBASE motif-linking data (" + ", ".join(counts) + ").",
+    )
+
+
+def _is_methyltransferase_header(header: str) -> bool:
+    text = header.strip()
+    first = _normalize_rebase_header_id(text)
+    return (
+        "methyltransferase" in text.lower()
+        or first.startswith("M.")
+        or first.startswith("M1.")
+        or first.startswith("M2.")
+    )
+
+
+def _write_characterized_mtase_map(path: Path, proteins_faa: Path) -> int:
+    rows: list[tuple[str, str, str]] = []
+    with proteins_faa.open(errors="ignore") as handle:
+        for raw in handle:
+            if not raw.startswith(">"):
+                continue
+            header = raw[1:].strip()
+            protein_id = header.split()[0] if header else ""
+            motif = _extract_rebase_header_motif(header)
+            if not protein_id or not motif:
+                continue
+            reference_match = re.search(r"(?:^|\s)REBASE:([^\s;]+)", header)
+            reference_id = reference_match.group(1) if reference_match else protein_id
+            rows.append((protein_id, reference_id, motif))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        handle.write("protein_id\treference_id\tmotif_iupac\tmethylation\n")
+        for protein_id, reference_id, motif in rows:
+            handle.write(f"{protein_id}\t{reference_id}\t{motif}\t\n")
+    return len(rows)
+
+
 def _find_optional_proteins_files(source_dir: Path) -> list[Path]:
     if not source_dir.is_dir():
         return []
@@ -717,7 +939,13 @@ def _find_optional_proteins_files(source_dir: Path) -> list[Path]:
                 sources.append(p)
                 seen.add(resolved)
 
+    expanded_role_names = {
+        "All_Type_III_M_subunit_genes_Protein.txt",
+        "All_Type_III_R_subunit_genes_Protein.txt",
+    }
     for p in sorted(source_dir.glob("*_Protein.txt")):
+        if p.name in expanded_role_names:
+            continue
         resolved = p.resolve()
         if resolved in seen:
             continue
@@ -753,6 +981,10 @@ def _extract_rebase_header_motif(header: str) -> str:
             return normalize_iupac(token.split("=", 1)[1])
 
     for token in parts[1:]:
+        if token.lower().startswith("recseq:"):
+            return normalize_iupac(token.split(":", 1)[1])
+
+    for token in parts[1:]:
         clean = token.strip(";,")
         if not clean or clean.isdigit() or clean.lower() in {"aa", "fragment", "duplicate"}:
             continue
@@ -763,7 +995,12 @@ def _extract_rebase_header_motif(header: str) -> str:
     return ""
 
 
-def _normalize_rebase_proteins(source: Path, dest: Path) -> int:
+def _normalize_rebase_proteins(
+    source: Path,
+    dest: Path,
+    *,
+    include_header: Optional[Callable[[str], bool]] = None,
+) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     seen_ids: set[str] = set()
@@ -799,7 +1036,11 @@ def _normalize_rebase_proteins(source: Path, dest: Path) -> int:
                 continue
             if line.startswith(">"):
                 flush(fout)
-                current_header = _normalize_rebase_header(line[1:]) or f"rebase_seq_{count + 1}"
+                raw_header = line[1:].strip()
+                if include_header is not None and not include_header(raw_header):
+                    current_header = None
+                    continue
+                current_header = _normalize_rebase_header(raw_header) or f"rebase_seq_{count + 1}"
                 continue
             if current_header is None:
                 continue

@@ -10,6 +10,11 @@ from pathlib import Path
 from mtase_motif import __version__
 from mtase_motif.candidate_discovery import CANDIDATE_COLS
 from mtase_motif.motif_inference import ASSIGNMENT_COLS
+from mtase_motif.motif_linking import (
+    KNOWN_MOTIF_INPUT_ALIASES,
+    KNOWN_MOTIF_INPUT_COLS,
+    KNOWN_MOTIF_LINK_COLS,
+)
 from mtase_motif.result_schema import (
     METHYLATION_SUPPORT_DETAIL_COLS,
     MOTIF_LOCI_COLS,
@@ -60,6 +65,22 @@ def test_sdist_excludes_local_db_and_run_artifacts(tmp_path: Path) -> None:
     assert not forbidden, f"Unexpected local data bundled in sdist: {forbidden[:20]}"
 
 
+def test_sdist_includes_known_motif_docs_and_examples(tmp_path: Path) -> None:
+    tgz = _build_sdist(tmp_path)
+    with tarfile.open(tgz, "r:gz") as tf:
+        names = tf.getnames()
+
+    expected_suffixes = (
+        "/docs/known_motif_linking.md",
+        "/examples/ap1_known_motifs.tsv",
+        "/examples/ecoli_known_motifs.tsv",
+    )
+    missing = [
+        suffix for suffix in expected_suffixes if not any(name.endswith(suffix) for name in names)
+    ]
+    assert not missing, f"Known-motif release files missing from sdist: {missing}"
+
+
 def test_module_invocation_shows_help() -> None:
     env = dict(os.environ, NO_COLOR="1", TERM="dumb")
     proc = subprocess.run(
@@ -85,6 +106,7 @@ def test_documentation_matches_public_output_schema() -> None:
         *RESULT_COLS,
         *CANDIDATE_COLS,
         *ASSIGNMENT_COLS,
+        *KNOWN_MOTIF_LINK_COLS,
         *METHYLATION_SUPPORT_DETAIL_COLS,
         *MOTIF_LOCI_COLS,
     }
@@ -97,6 +119,24 @@ def test_documentation_matches_public_output_schema() -> None:
     assert f"The main table contains {len(RESULT_COLS)} columns." in schema_doc
 
 
+def test_known_motif_input_contract_is_documented() -> None:
+    readme = (ROOT / "README.md").read_text()
+    guide = (ROOT / "docs" / "known_motif_linking.md").read_text()
+
+    for column in KNOWN_MOTIF_INPUT_COLS:
+        assert f"`{column}`" in guide
+    for aliases in KNOWN_MOTIF_INPUT_ALIASES.values():
+        for alias in aliases:
+            assert f"`{alias}`" in guide
+
+    for document in (readme, guide):
+        assert "UTF-8" in document
+        assert "tab-delimited" in document
+        assert "```tsv" in document
+    assert "one observed motif\nper row" in guide
+    assert "not REBASE notation" in guide
+
+
 def test_readme_and_changelog_describe_current_release_contract() -> None:
     readme = (ROOT / "README.md").read_text()
     changelog = (ROOT / "CHANGELOG.md").read_text()
@@ -106,6 +146,7 @@ def test_readme_and_changelog_describe_current_release_contract() -> None:
         "results.tsv",
         "details/mtase_candidates.tsv",
         "details/motif_assignments.tsv",
+        "details/known_motif_links.tsv",
         "run_manifest.json",
     ):
         assert f"`{output_path}`" in readme

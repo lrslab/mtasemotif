@@ -20,8 +20,25 @@ The default online REBASE fetch uses the compact, motif-labeled Gold Standards
 protein set and the `withref` catalogue. The latter supplies exact raw
 methylation annotations such as `2(6)`, normalized to m6A. This keeps first-time
 setup and whole-proteome searches fast while providing both motif and
-methylation-type metadata. To use a larger REBASE protein collection, download
-the desired `*_Protein.txt` files separately and import their directory with
+methylation-type metadata. The fetch also attempts to download three separate
+expanded datasets for `--known-motifs`: characterized Type I-IV proteins,
+Type III M subunits, and Type III R subunits. They receive separate indexes and
+are not searched during an ordinary sequence-first run.
+
+Database caches fetched before mtase-motif 0.3.0 do not contain these expanded
+resources. Refresh REBASE and rebuild the indexes before using
+`--known-motifs`:
+
+```bash
+mtase-motif db fetch rebase
+mtase-motif db index
+mtase-motif db status
+```
+
+An ordinary run can continue to use an older compact database. A motif-first
+run stops with an actionable error if any required expanded resource or search
+index is missing. To use a larger REBASE protein collection, download the
+desired `*_Protein.txt` files separately and import their directory with
 `--source` as described below.
 
 ## Offline Or Local Mirror Setup
@@ -40,6 +57,19 @@ index` can build the REBASE protein search index. Include `withref.txt`,
 `withref`, `link_withref`, or the matching numbered `withref.<release>` file to
 retain exact methylation types. Without it motif transfer still works, but
 `mtase-motif doctor` reports reduced methylation metadata coverage.
+
+To enable motif-first reverse linking from a local mirror, also place these
+REBASE files in the source directory before fetch/index:
+
+- `protein_mini_reg_seqs.txt`
+- `All_Type_III_M_subunit_genes_Protein.txt`
+- `All_Type_III_R_subunit_genes_Protein.txt`
+
+They are normalized under `rebase/<version>/expanded/` as
+`characterized_mtases.faa`, `type_iii_m.faa`, and `type_iii_r.faa`, with
+role-specific MMseqs2 or BLAST indexes. The characterized set supplies
+motif-bearing reference MTases, while the M and R sets provide independent
+Type III role and neighborhood evidence; they are not interchangeable.
 
 Optional TIGRFAMs import is local-source-only and always requires `--source`.
 The conda environment supplies HMMER, but it does not download the TIGRFAMs
@@ -82,4 +112,5 @@ mtase-motif db status
 - `hmms/pfam/`: curated Pfam subset plus `hmmpress` outputs
 - `hmms/tigrfams/`: optional TIGRFAM subset plus `hmmpress` outputs
 - `rebase/<version>/`: normalized REBASE tables (including methylation provenance), protein FASTA, and local search indexes
+- `rebase/<version>/expanded/`: optional characterized MTase and Type III M/R data used only by `--known-motifs`
 - `manifests/`: per-provider source URLs, versions, licenses, artifact hashes, and index metadata used by `db status`

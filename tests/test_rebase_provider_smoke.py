@@ -248,6 +248,47 @@ def test_rebase_provider_fetch_merges_multiple_local_protein_files(tmp_path: Pat
     assert "Merged 2 REBASE protein source files into 3 unique sequences" in (pm.notes or "")
 
 
+def test_rebase_provider_stages_expanded_motif_linking_sets(tmp_path: Path) -> None:
+    src = tmp_path / "rebase_src"
+    src.mkdir()
+    _write_rebase_emboss_files(src)
+    (src / "All_REBASE_Gold_Standards_Protein.txt").write_text(
+        ">M.Gold GATC 280 aa\nMPEPTIDE\n"
+    )
+    (src / "protein_mini_reg_seqs.txt").write_text(
+        ">REBASE:M.Known EnzType:Type II methyltransferase RecSeq:CGAAG\nMKNOWN\n"
+        ">REBASE:KnownR EnzType:Type III restriction enzyme RecSeq:CGAAG\nMRESTRICTION\n"
+    )
+    (src / "All_Type_III_M_subunit_genes_Protein.txt").write_text(
+        ">M.TypeThree 600 aa\nMTYPEM\n"
+    )
+    (src / "All_Type_III_R_subunit_genes_Protein.txt").write_text(
+        ">TypeThreeR\nMTYPER\n"
+    )
+
+    layout = DbLayout(db_dir=tmp_path / "db")
+    layout.ensure_dirs()
+    provider = RebaseProvider(layout)
+    provider.fetch(source=src)
+
+    latest = sorted(path for path in layout.rebase_dir.iterdir() if path.is_dir())[-1]
+    expanded = latest / "expanded"
+    characterized = (expanded / "characterized_mtases.faa").read_text()
+    assert ">M.Known motif=CGAAG\n" in characterized
+    assert "KnownR" not in characterized
+    assert (expanded / "type_iii_m.faa").is_file()
+    assert (expanded / "type_iii_r.faa").is_file()
+    map_lines = (expanded / "characterized_mtase_map.tsv").read_text().splitlines()
+    assert map_lines[0] == "protein_id\treference_id\tmotif_iupac\tmethylation"
+    assert "M.Known\tM.Known\tCGAAG\t" in map_lines[1:]
+
+    # Role-specific Type III files must not leak into the compact DB used for
+    # ordinary whole-proteome candidate discovery.
+    compact = (latest / "rebase_proteins.faa").read_text()
+    assert ">M.Gold motif=GATC\n" in compact
+    assert "TypeThree" not in compact
+
+
 def test_rebase_protein_map_uses_motif_from_protein_header(tmp_path: Path) -> None:
     raw = tmp_path / "All_REBASE_Gold_Standards_Protein.txt"
     proteins = tmp_path / "rebase_proteins.faa"

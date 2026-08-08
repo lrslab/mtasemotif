@@ -724,6 +724,21 @@ def run(
             "per-candidate locus, and QC outputs. Off by default."
         ),
     ),
+    known_motifs: Optional[Path] = typer.Option(
+        None,
+        "--known-motifs",
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Optional UTF-8, tab-delimited motif-first table with one motif per row. "
+            "Use motif_iupac (aliases: observed_motif_iupac, motif); optional columns "
+            "are known_motif_id (alias: motif_id), methylation, mod_position, and "
+            "source. Enables reverse motif-to-enzyme attribution with expanded "
+            "REBASE and R-M neighborhood evidence."
+        ),
+    ),
     keep_work: bool = typer.Option(
         False,
         "--keep-work",
@@ -891,6 +906,7 @@ def run(
         list_loci=list_loci,
         keep_work=keep_work,
         methylation_support_tsv=methylation_support,
+        known_motifs_tsv=known_motifs,
         methylation_rescue_unresolved=methylation_rescue_unresolved,
         rebase_search_backend=rebase_search_backend.value,
         motif_sensitivity=motif_sensitivity.value,
@@ -971,12 +987,13 @@ def run(
     configure_logging(level=log_level, log_file=cfg.out_dir / "logs" / "run.jsonl")
     log.info(
         "run_config genome=%s db_dir=%s out_dir=%s proteins=%s list_loci=%s "
-        "rebase_search_backend=%s",
+        "known_motifs=%s rebase_search_backend=%s",
         cfg.genome_fasta,
         cfg.db_dir,
         cfg.out_dir,
         cfg.proteins_faa,
         cfg.list_loci,
+        cfg.known_motifs_tsv,
         cfg.rebase_search_backend,
     )
 
@@ -1016,6 +1033,8 @@ def run(
         console.print(
             f"Methylation support details: {run_ctx.methylation_support_detail_tsv}"
         )
+    if run_ctx.cfg.known_motifs_tsv is not None:
+        console.print(f"Known motif links: {run_ctx.known_motif_links_tsv}")
     if run_ctx.cfg.list_loci:
         console.print(f"Motif loci: {run_ctx.motif_loci_tsv}")
     if run_ctx.cfg.keep_work:

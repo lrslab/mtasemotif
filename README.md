@@ -10,6 +10,12 @@ The default sequence-first workflow combines:
 3. MMseqs2 or BLAST+ searches against motif-labeled REBASE proteins.
 4. Conservative motif transfer with explicit provenance and confidence.
 
+When experimental motifs are already known but their enzymes are not, the
+optional motif-first reverse-linking workflow ranks genome candidates against
+characterized REBASE MTases. Type III calls can also use separate M-subunit and
+neighboring R-subunit evidence. The sequence-first stages still run, and their
+default behavior is unchanged unless `--known-motifs` is supplied.
+
 The important scientific boundary is that motif assignment is homology-based.
 A genome alone usually does not contain enough information to determine an
 MTase recognition motif de novo. Candidates without adequate reference or
@@ -54,6 +60,16 @@ mtase-motif db status
 
 The default REBASE fetch uses a compact motif-labeled protein set plus REBASE
 `withref` records for exact methylation types (for example, Dam/GATC as m6A).
+It also attempts to stage role-specific expanded protein sets used only when
+`--known-motifs` is supplied; these do not enlarge the routine whole-proteome
+search. Database caches created before version 0.3.0 must fetch REBASE again
+and rebuild their indexes before motif-first reverse linking can be used:
+
+```bash
+mtase-motif db fetch rebase
+mtase-motif db index
+```
+
 Local Pfam or REBASE mirrors can be imported with
 `--source`:
 
@@ -134,16 +150,19 @@ The output layout separates the routine result from audit-level detail:
 | `details/mtase_candidates.tsv` | Candidate-discovery audit table; exactly one row per candidate |
 | `details/motif_assignments.tsv` | Assignment evidence; one or more rows per candidate for primary, alternate, hint, or unresolved routes |
 | `details/methylation_support.tsv` | Experimental counts and confidence effects; generated only with `--methylation-support` |
+| `details/known_motif_links.tsv` | Ranked motif-to-enzyme evidence; generated only with `--known-motifs` |
 | `details/motif_loci.tsv` | Motif counts and density; generated only with `--list-loci` |
 | `run_manifest.json` | Schema/software versions, privacy-safe input hashes, database version, parameters, tool versions, relative outputs, and summary counts |
 | `artifacts/<candidate_id>/motif/pwm.meme` | MEME-format PWM for each candidate |
 
-`candidate_id` links `results.tsv` to every generated detail table.
-`results.tsv` is the table to use for routine analysis; the candidate and
-assignment detail tables explain discovery evidence and every assignment
-route. Internal files under `work/` are deleted after a successful validation;
-use `--keep-work` only when debugging. The CLI validates candidate IDs and
-summary counts across the public outputs before reporting success.
+`candidate_id` links `results.tsv` to candidate-oriented detail rows.
+`details/known_motif_links.tsv` is instead organized by observed motif; it may
+contain several candidate rows per motif or a blank candidate for an
+unresolved motif. `results.tsv` is the table to use for routine analysis; the
+detail tables explain discovery evidence and every assignment route. Internal
+files under `work/` are deleted after a successful validation; use
+`--keep-work` only when debugging. The CLI validates IDs, ranks, and summary
+counts across the public outputs before reporting success.
 
 For methylation fields, `methylation` is the normalized class (`m6A`, `m5C`,
 or `m4C`), and `mod_position` is 1-based within the displayed motif.
@@ -159,6 +178,48 @@ for the table relationships, field definitions, controlled values, and null
 semantics.
 
 ## Optional evidence
+
+### Motif-first reverse linking
+
+When the motifs have already been measured but their enzymes are unknown,
+provide a motif-first TSV:
+
+```tsv
+known_motif_id	motif_iupac	methylation	mod_position	source
+motif_1	CGAAG	m6A		experiment
+motif_2	CATCTC	m6A	2	experiment
+```
+
+The input file is UTF-8 and tab-delimited, with one motif per row. The
+preferred exact, lower-case header is `motif_iupac`, and a minimal file can
+contain that single column. Compatibility aliases are documented in the full
+guide. `methylation` is `m6A`, `m5C`, or `m4C`, and `mod_position` is a plain
+1-based integer within the displayed motif. Leave either field empty when it
+is unknown. Ready-to-run examples are provided for
+[AP1](https://github.com/lrslab/mtasemotif/blob/main/examples/ap1_known_motifs.tsv)
+and
+[*E. coli*](https://github.com/lrslab/mtasemotif/blob/main/examples/ecoli_known_motifs.tsv).
+Run:
+
+```bash
+mtase-motif run \
+  --genome genome.fna \
+  --known-motifs known_motifs.tsv \
+  --out results/genome-known \
+  -j 4
+```
+
+This writes `details/known_motif_links.tsv`, with ranked genome candidates for
+each observed motif. Exact or compatible motif agreement and strong full-length
+protein homology provide the primary evidence. A nearby independently detected
+Type III R subunit can raise a Type III M link to high confidence. A
+one-position motif difference is capped at medium confidence, close candidates
+remain ambiguous, and a candidate already strongly assigned to another known
+motif is penalized. Only a unique `linked/high` result can replace a
+sequence-first primary call; medium and ambiguous links remain hints. The link
+score is a ranking heuristic, not a probability. See the
+[known-motif linking guide](https://github.com/lrslab/mtasemotif/blob/main/docs/known_motif_linking.md)
+for details.
 
 ### Methylation support
 

@@ -102,6 +102,32 @@ def test_build_run_plan_lists_locus_scan_when_enabled(tmp_path: Path) -> None:
     assert "Scan assigned motifs across the genome with FIMO and write locus/QC outputs" in plan
 
 
+def test_build_run_plan_lists_optional_known_motif_linking(tmp_path: Path) -> None:
+    db_dir = tmp_path / "db"
+    _seed_rebase_db(db_dir)
+    (db_dir / "hmms" / "pfam").mkdir(parents=True)
+    (db_dir / "hmms" / "pfam" / "subset.hmm").write_text("HMMER3/f\n")
+    known = tmp_path / "known.tsv"
+    known.write_text("motif_iupac\nGATC\n")
+
+    ctx = resolve_run_context(
+        RunConfig(
+            genome_fasta=tmp_path / "genome.fa",
+            db_dir=db_dir,
+            out_dir=tmp_path / "out",
+            known_motifs_tsv=known,
+        )
+    )
+    plan = build_run_plan(ctx)
+
+    assert "Search candidates against characterized REBASE MTases" in plan
+    assert "Search Type III M proteins and neighboring Type III R partners" in plan
+    assert "Reverse-link known motifs to ranked enzyme candidates" in plan
+    assert plan.index("Reverse-link known motifs to ranked enzyme candidates") < plan.index(
+        "Infer motifs from REBASE and optional methylation evidence"
+    )
+
+
 def test_validate_fasta_file_reports_records_and_rejects_unsafe_ids(tmp_path: Path) -> None:
     genome = tmp_path / "genome.fa"
     genome.write_text(">contig_1 description\nACGTNN\n>contig_2\nTGCA\n")
@@ -376,6 +402,17 @@ def test_run_config_rejects_unknown_motif_sensitivity(tmp_path: Path) -> None:
 
     with pytest.raises(MtaseMotifError, match="Unknown motif sensitivity"):
         cfg.normalized()
+
+
+def test_run_help_documents_known_motif_input_contract() -> None:
+    result = CliRunner().invoke(cli_module.app, ["run", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "tab-delimited" in result.output
+    assert "motif-first table" in result.output
+    assert "with one motif per" in result.output
+    assert "observed_motif_iupac" in result.output
+    assert "motif_id" in result.output
 
 
 def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch) -> None:

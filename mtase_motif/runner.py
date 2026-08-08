@@ -14,6 +14,10 @@ from mtase_motif.candidate_discovery import build_candidates
 from mtase_motif.config import RunConfig
 from mtase_motif.contribution import write_db_contribution
 from mtase_motif.motif_inference import infer_motifs
+from mtase_motif.motif_linking import (
+    extract_candidate_neighborhood_proteins,
+    load_known_motifs,
+)
 from mtase_motif.pipeline_support import (
     extract_candidate_proteins,
     write_placeholder_gff,
@@ -44,6 +48,16 @@ class RunContext:
     rebase_motif_proteins: Optional[Path]
     mmseqs_db: Path
     blast_db: Path
+    expanded_characterized_proteins: Optional[Path]
+    expanded_characterized_map: Optional[Path]
+    expanded_characterized_mmseqs_db: Path
+    expanded_characterized_blast_db: Path
+    expanded_type_iii_m_proteins: Optional[Path]
+    expanded_type_iii_m_mmseqs_db: Path
+    expanded_type_iii_m_blast_db: Path
+    expanded_type_iii_r_proteins: Optional[Path]
+    expanded_type_iii_r_mmseqs_db: Path
+    expanded_type_iii_r_blast_db: Path
     proteins_faa: Path
     gff_path: Path
     pfam_domtbl: Path
@@ -54,10 +68,15 @@ class RunContext:
     rebase_all_search_tsv: Path
     candidate_proteins_faa: Path
     rebase_search_tsv: Path
+    known_neighborhood_proteins_faa: Path
+    known_characterized_search_tsv: Path
+    known_type_iii_m_search_tsv: Path
+    known_type_iii_r_search_tsv: Path
     results_tsv: Path
     motif_calls_tsv: Path
     motif_assignment_tsv: Path
     methylation_support_detail_tsv: Path
+    known_motif_links_tsv: Path
     motif_loci_tsv: Path
     db_contribution_tsv: Path
     run_manifest_json: Path
@@ -168,6 +187,8 @@ def validate_run_inputs(cfg: RunConfig) -> dict[str, FastaStats]:
         raise MtaseMotifError(f"--out must be a directory path, not a file: {cfg.out_dir}")
     if cfg.db_dir.exists() and not cfg.db_dir.is_dir():
         raise MtaseMotifError(f"--db-dir must be a directory path, not a file: {cfg.db_dir}")
+    if cfg.known_motifs_tsv is not None:
+        load_known_motifs(cfg.known_motifs_tsv)
     return stats
 
 
@@ -267,6 +288,41 @@ def summarize_pipeline_outputs(ctx: RunContext) -> RunSummary:
                 "details/methylation_support.tsv do not match "
                 "details/mtase_candidates.tsv"
             )
+    if ctx.cfg.known_motifs_tsv is not None:
+        link_rows = _read_required_tsv(
+            ctx.known_motif_links_tsv,
+            [
+                "known_motif_id",
+                "observed_motif_iupac",
+                "candidate_id",
+                "rank",
+                "link_state",
+                "link_confidence",
+            ],
+        )
+        expected_motif_ids = {
+            motif.motif_id for motif in load_known_motifs(ctx.cfg.known_motifs_tsv)
+        }
+        observed_motif_ids = {
+            row.get("known_motif_id", "").strip()
+            for row in link_rows
+            if row.get("known_motif_id", "").strip()
+        }
+        if observed_motif_ids != expected_motif_ids:
+            raise MtaseMotifError(
+                "Pipeline output validation failed: known motif IDs in "
+                "details/known_motif_links.tsv do not match --known-motifs"
+            )
+        linked_candidate_ids = {
+            row.get("candidate_id", "").strip()
+            for row in link_rows
+            if row.get("candidate_id", "").strip()
+        }
+        if not linked_candidate_ids <= candidate_ids:
+            raise MtaseMotifError(
+                "Pipeline output validation failed: details/known_motif_links.tsv "
+                "contains an unknown candidate_id"
+            )
 
     state_counts = {"linked": 0, "ambiguous": 0, "unresolved": 0}
     primary_motifs = 0
@@ -362,6 +418,65 @@ def resolve_run_context(cfg: RunConfig) -> RunContext:
     rebase_motif_proteins = _optional_existing_path(rebase_version_dir / "rebase_motif_proteins.faa")
     mmseqs_db = rebase_version_dir / "mmseqs" / "rebase_proteins"
     blast_db = rebase_version_dir / "blast" / "rebase_proteins"
+    expanded_dir = rebase_version_dir / "expanded"
+    expanded_characterized_proteins = _first_existing_path(
+        expanded_dir / "characterized_mtases.faa",
+        expanded_dir / "protein_mini_reg.faa",
+    )
+    expanded_characterized_map = _optional_existing_path(
+        expanded_dir / "characterized_mtase_map.tsv"
+    )
+    expanded_type_iii_m_proteins = _first_existing_path(
+        expanded_dir / "type_iii_m.faa",
+        expanded_dir / "all_type_iii_m.faa",
+    )
+    expanded_type_iii_r_proteins = _first_existing_path(
+        expanded_dir / "type_iii_r.faa",
+        expanded_dir / "all_type_iii_r.faa",
+    )
+    expanded_characterized_mmseqs_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "mmseqs" / "characterized_mtases",
+            expanded_dir / "mmseqs" / "protein_mini_reg",
+        ],
+        kind="mmseqs",
+    ) or (expanded_dir / "mmseqs" / "characterized_mtases")
+    expanded_characterized_blast_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "blast" / "characterized_mtases",
+            expanded_dir / "protein_mini_reg",
+        ],
+        kind="blast",
+    ) or (expanded_dir / "blast" / "characterized_mtases")
+    expanded_type_iii_m_mmseqs_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "mmseqs" / "type_iii_m",
+            expanded_dir / "mmseqs" / "all_type_iii_m",
+        ],
+        kind="mmseqs",
+    ) or (expanded_dir / "mmseqs" / "type_iii_m")
+    expanded_type_iii_m_blast_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "blast" / "type_iii_m",
+            expanded_dir / "all_type_iii_m",
+        ],
+        kind="blast",
+    ) or (expanded_dir / "blast" / "type_iii_m")
+    expanded_type_iii_r_mmseqs_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "mmseqs" / "type_iii_r",
+            expanded_dir / "mmseqs" / "all_type_iii_r",
+        ],
+        kind="mmseqs",
+    ) or (expanded_dir / "mmseqs" / "type_iii_r")
+    expanded_type_iii_r_blast_db = _first_existing_db_prefix(
+        [
+            expanded_dir / "blast" / "type_iii_r",
+            expanded_dir / "all_type_iii_r_v2",
+            expanded_dir / "all_type_iii_r",
+        ],
+        kind="blast",
+    ) or (expanded_dir / "blast" / "type_iii_r")
     proteins_faa = cfg.proteins_faa or (work_dir / "prodigal" / "proteins.faa")
     gff_path = work_dir / "prodigal" / "genes.gff"
 
@@ -379,6 +494,16 @@ def resolve_run_context(cfg: RunConfig) -> RunContext:
         rebase_motif_proteins=rebase_motif_proteins,
         mmseqs_db=mmseqs_db,
         blast_db=blast_db,
+        expanded_characterized_proteins=expanded_characterized_proteins,
+        expanded_characterized_map=expanded_characterized_map,
+        expanded_characterized_mmseqs_db=expanded_characterized_mmseqs_db,
+        expanded_characterized_blast_db=expanded_characterized_blast_db,
+        expanded_type_iii_m_proteins=expanded_type_iii_m_proteins,
+        expanded_type_iii_m_mmseqs_db=expanded_type_iii_m_mmseqs_db,
+        expanded_type_iii_m_blast_db=expanded_type_iii_m_blast_db,
+        expanded_type_iii_r_proteins=expanded_type_iii_r_proteins,
+        expanded_type_iii_r_mmseqs_db=expanded_type_iii_r_mmseqs_db,
+        expanded_type_iii_r_blast_db=expanded_type_iii_r_blast_db,
         proteins_faa=proteins_faa,
         gff_path=gff_path,
         pfam_domtbl=work_dir / "hmmer" / "pfam.domtblout",
@@ -389,12 +514,25 @@ def resolve_run_context(cfg: RunConfig) -> RunContext:
         rebase_all_search_tsv=work_dir / "candidates" / "rebase_all_search.tsv",
         candidate_proteins_faa=work_dir / "motifs" / "mtase_candidates.faa",
         rebase_search_tsv=work_dir / "motifs" / "rebase_search.tsv",
+        known_neighborhood_proteins_faa=(
+            work_dir / "known_motifs" / "candidate_neighborhoods.faa"
+        ),
+        known_characterized_search_tsv=(
+            work_dir / "known_motifs" / "characterized_mtases.tsv"
+        ),
+        known_type_iii_m_search_tsv=(
+            work_dir / "known_motifs" / "type_iii_m.tsv"
+        ),
+        known_type_iii_r_search_tsv=(
+            work_dir / "known_motifs" / "type_iii_r.tsv"
+        ),
         results_tsv=cfg.out_dir / "results.tsv",
         motif_calls_tsv=work_dir / "motifs" / "motif_calls.tsv",
         motif_assignment_tsv=cfg.out_dir / "details" / "motif_assignments.tsv",
         methylation_support_detail_tsv=(
             cfg.out_dir / "details" / "methylation_support.tsv"
         ),
+        known_motif_links_tsv=cfg.out_dir / "details" / "known_motif_links.tsv",
         motif_loci_tsv=cfg.out_dir / "details" / "motif_loci.tsv",
         db_contribution_tsv=work_dir / "summary" / "db_contribution.tsv",
         run_manifest_json=cfg.out_dir / "run_manifest.json",
@@ -414,6 +552,18 @@ def build_run_plan(ctx: RunContext) -> list[str]:
         [
             "Extract candidate protein sequences",
             "Search candidates against the REBASE protein index",
+        ]
+    )
+    if ctx.cfg.known_motifs_tsv is not None:
+        steps.extend(
+            [
+                "Search candidates against characterized REBASE MTases",
+                "Search Type III M proteins and neighboring Type III R partners",
+                "Reverse-link known motifs to ranked enzyme candidates",
+            ]
+        )
+    steps.extend(
+        [
             "Infer motifs from REBASE and optional methylation evidence",
             "Summarize database source contribution",
         ]
@@ -433,6 +583,9 @@ def run_pipeline(
     plan = build_run_plan(ctx)
     if dry_run:
         return plan
+
+    if ctx.cfg.known_motifs_tsv is not None:
+        _validate_known_motif_resources(ctx)
 
     log = logger or logging.getLogger("mtase_motif.runner")
     _log_step(log, "gene_calling", ctx.cfg.proteins_faa or ctx.cfg.genome_fasta)
@@ -505,6 +658,60 @@ def run_pipeline(
         backend=ctx.cfg.rebase_search_backend,
     )
 
+    if ctx.cfg.known_motifs_tsv is not None:
+        assert ctx.expanded_characterized_proteins is not None
+        assert ctx.expanded_type_iii_m_proteins is not None
+        assert ctx.expanded_type_iii_r_proteins is not None
+        _log_step(
+            log,
+            "known_motif_neighborhood_proteins",
+            ctx.known_neighborhood_proteins_faa,
+        )
+        extract_candidate_neighborhood_proteins(
+            proteins_faa=ctx.proteins_faa,
+            candidates_tsv=ctx.candidates_tsv,
+            gff_path=ctx.gff_path,
+            out_faa=ctx.known_neighborhood_proteins_faa,
+            window_bp=5_000,
+        )
+        _log_step(
+            log,
+            "known_motif_characterized_search",
+            ctx.known_characterized_search_tsv,
+        )
+        search_rebase(
+            query_faa=ctx.candidate_proteins_faa,
+            out_tsv=ctx.known_characterized_search_tsv,
+            mmseqs_db=ctx.expanded_characterized_mmseqs_db,
+            blast_db=ctx.expanded_characterized_blast_db,
+            threads=jobs,
+            max_target_seqs=250,
+            max_evalue=1e-3,
+            backend=ctx.cfg.rebase_search_backend,
+        )
+        _log_step(log, "known_motif_type_iii_m_search", ctx.known_type_iii_m_search_tsv)
+        search_rebase(
+            query_faa=ctx.candidate_proteins_faa,
+            out_tsv=ctx.known_type_iii_m_search_tsv,
+            mmseqs_db=ctx.expanded_type_iii_m_mmseqs_db,
+            blast_db=ctx.expanded_type_iii_m_blast_db,
+            threads=jobs,
+            max_target_seqs=50,
+            max_evalue=1e-10,
+            backend=ctx.cfg.rebase_search_backend,
+        )
+        _log_step(log, "known_motif_type_iii_r_search", ctx.known_type_iii_r_search_tsv)
+        search_rebase(
+            query_faa=ctx.known_neighborhood_proteins_faa,
+            out_tsv=ctx.known_type_iii_r_search_tsv,
+            mmseqs_db=ctx.expanded_type_iii_r_mmseqs_db,
+            blast_db=ctx.expanded_type_iii_r_blast_db,
+            threads=jobs,
+            max_target_seqs=20,
+            max_evalue=1e-20,
+            backend=ctx.cfg.rebase_search_backend,
+        )
+
     _log_step(log, "motif_inference", ctx.motif_calls_tsv)
     infer_motifs(
         candidates_tsv=ctx.candidates_tsv,
@@ -521,6 +728,30 @@ def run_pipeline(
         rebase_motif_proteins=ctx.rebase_motif_proteins,
         methylation_support_tsv=ctx.cfg.methylation_support_tsv,
         methylation_rescue_unresolved=ctx.cfg.methylation_rescue_unresolved,
+        known_motifs_tsv=ctx.cfg.known_motifs_tsv,
+        known_motif_links_out=ctx.known_motif_links_tsv,
+        characterized_search_tsv=(
+            ctx.known_characterized_search_tsv
+            if ctx.cfg.known_motifs_tsv is not None
+            else None
+        ),
+        characterized_proteins_faa=(
+            ctx.expanded_characterized_proteins
+            if ctx.cfg.known_motifs_tsv is not None
+            else None
+        ),
+        characterized_map_tsv=ctx.expanded_characterized_map,
+        type_iii_m_search_tsv=(
+            ctx.known_type_iii_m_search_tsv
+            if ctx.cfg.known_motifs_tsv is not None
+            else None
+        ),
+        type_iii_r_search_tsv=(
+            ctx.known_type_iii_r_search_tsv
+            if ctx.cfg.known_motifs_tsv is not None
+            else None
+        ),
+        gff_path=ctx.gff_path,
         max_evalue=thresholds.max_evalue,
         min_pident=thresholds.min_pident,
         min_qcov=thresholds.min_qcov,
@@ -629,6 +860,10 @@ def write_run_manifest(ctx: RunContext, *, jobs: int) -> None:
         outputs["methylation_support"] = _relative_output_path(
             ctx.methylation_support_detail_tsv, ctx.cfg.out_dir
         )
+    if ctx.cfg.known_motifs_tsv is not None:
+        outputs["known_motif_links"] = _relative_output_path(
+            ctx.known_motif_links_tsv, ctx.cfg.out_dir
+        )
     if ctx.cfg.list_loci:
         outputs["motif_loci"] = _relative_output_path(
             ctx.motif_loci_tsv, ctx.cfg.out_dir
@@ -642,6 +877,7 @@ def write_run_manifest(ctx: RunContext, *, jobs: int) -> None:
                 "genome": input_record(ctx.cfg.genome_fasta),
                 "proteins": input_record(ctx.cfg.proteins_faa),
                 "methylation_support": input_record(ctx.cfg.methylation_support_tsv),
+                "known_motifs": input_record(ctx.cfg.known_motifs_tsv),
             },
             "database": {
                 "db_manifest_sha256": sha256_file(db_manifest) if db_manifest.is_file() else "",
@@ -658,6 +894,8 @@ def write_run_manifest(ctx: RunContext, *, jobs: int) -> None:
                 "motif_sensitivity": ctx.cfg.motif_sensitivity,
                 "motif_thresholds": asdict(ctx.cfg.motif_thresholds()),
                 "methylation_rescue_unresolved": ctx.cfg.methylation_rescue_unresolved,
+                "known_motif_reverse_linking": ctx.cfg.known_motifs_tsv is not None,
+                "known_motif_rm_window_bp": 5_000,
             },
             "tools": tools,
             "outputs": outputs,
@@ -832,3 +1070,79 @@ def _write_skipped_tigr_outputs(domtbl_out: Path, log_out: Path) -> None:
 
 def _optional_existing_path(path: Path) -> Optional[Path]:
     return path if path.exists() else None
+
+
+def _first_existing_path(*paths: Path) -> Optional[Path]:
+    return next((path for path in paths if path.is_file()), None)
+
+
+def _first_existing_db_prefix(paths: list[Path], *, kind: str) -> Optional[Path]:
+    for path in paths:
+        if kind == "mmseqs":
+            if path.exists() or Path(str(path) + ".dbtype").exists():
+                return path
+        elif kind == "blast":
+            if any(Path(str(path) + ext).exists() for ext in (".pin", ".psq", ".phr")):
+                return path
+        else:
+            raise ValueError(f"Unknown protein index kind: {kind}")
+    return None
+
+
+def _validate_known_motif_resources(ctx: RunContext) -> None:
+    missing_fastas = [
+        label
+        for label, path in (
+            ("characterized MTases", ctx.expanded_characterized_proteins),
+            ("Type III M subunits", ctx.expanded_type_iii_m_proteins),
+            ("Type III R subunits", ctx.expanded_type_iii_r_proteins),
+        )
+        if path is None or not path.is_file()
+    ]
+    indexes = [
+        (
+            "characterized MTases",
+            ctx.expanded_characterized_mmseqs_db,
+            ctx.expanded_characterized_blast_db,
+        ),
+        (
+            "Type III M subunits",
+            ctx.expanded_type_iii_m_mmseqs_db,
+            ctx.expanded_type_iii_m_blast_db,
+        ),
+        (
+            "Type III R subunits",
+            ctx.expanded_type_iii_r_mmseqs_db,
+            ctx.expanded_type_iii_r_blast_db,
+        ),
+    ]
+    missing_indexes: list[str] = []
+    for label, mmseqs_prefix, blast_prefix in indexes:
+        mmseqs_present = mmseqs_prefix.exists() or Path(
+            str(mmseqs_prefix) + ".dbtype"
+        ).exists()
+        blast_present = any(
+            Path(str(blast_prefix) + ext).exists()
+            for ext in (".pin", ".psq", ".phr")
+        )
+        backend = ctx.cfg.rebase_search_backend
+        available = {
+            "auto": mmseqs_present or blast_present,
+            "mmseqs": mmseqs_present,
+            "blastp": blast_present,
+        }[backend]
+        if not available:
+            missing_indexes.append(label)
+    if not missing_fastas and not missing_indexes:
+        return
+
+    details: list[str] = []
+    if missing_fastas:
+        details.append("missing FASTA: " + ", ".join(missing_fastas))
+    if missing_indexes:
+        details.append("missing search index: " + ", ".join(missing_indexes))
+    raise MtaseMotifError(
+        "--known-motifs requires the expanded REBASE motif-linking data ("
+        + "; ".join(details)
+        + ").\nRun: mtase-motif db fetch rebase && mtase-motif db index"
+    )

@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.3.0 - 2026-08-09
+
+Version 0.3.0 adds an optional motif-first reverse-linking workflow for cases
+where experimental motifs are known but their enzymes are not. Ordinary
+sequence-first runs and the 25-column `mtase-motif-results-v2` main table are
+unchanged.
+
+### Known-motif reverse linking
+
+- Added `mtase-motif run --known-motifs <TSV>` with a required `motif_iupac`
+  column and optional motif ID, methylation class, modified-base position, and
+  source metadata. The parser accepts documented caller-compatibility aliases
+  and rejects duplicate IDs, unrecognized methylation values, and invalid
+  modified-base positions with row-specific errors.
+- Added orientation-aware comparison of observed motifs with characterized
+  REBASE motifs, distinguishing exact, IUPAC-compatible, substring, and
+  one-position-difference relationships.
+- Added ranked evidence that combines protein identity and coverage, MTase
+  candidate strength, methylation-class compatibility, Type III M-subunit
+  support, and independently detected R-M neighborhood evidence within 5 kb.
+- Added conservative reconciliation: only a unique high-confidence reverse
+  link may replace a sequence-first primary assignment; medium or ambiguous
+  links remain hints, and one-position motif differences cannot become high
+  confidence.
+- Added candidate reservation so a strong exact link for one known motif is
+  penalized when considered as a mismatch-only explanation for another.
+
+### REBASE data and indexing
+
+- Expanded the REBASE provider with separate characterized MTase, Type III M,
+  and Type III R protein datasets and role-specific MMseqs2 or BLAST indexes.
+- Kept the expanded datasets out of routine whole-proteome searches, so the
+  default sequence-first workflow retains its previous search scope.
+- Improved parsing of expanded REBASE protein headers and excluded restriction
+  subunits from the compact MTase search set.
+- Added actionable validation when an older database cache lacks the expanded
+  resources required by `--known-motifs`.
+
+### Outputs, tests, and documentation
+
+- Added optional `details/known_motif_links.tsv`, with complete ranked
+  motif-to-enzyme evidence, link states, alignment statistics, Type III M/R
+  support, and machine-readable warnings.
+- Recorded known-motif input provenance, feature parameters, and the optional
+  detail output in `run_manifest.json`; added cross-output validation of motif
+  IDs, ranks, and candidate IDs.
+- Added AP1 and *E. coli* regression fixtures covering unique exact links,
+  Type III R-neighborhood support, mismatch-only candidates, and ambiguous
+  near-tied enzymes.
+- Added a dedicated workflow guide, complete output-column documentation, and
+  ready-to-run AP1 and *E. coli* example TSV files to the source distribution.
+
 ## 0.2.0 - 2026-08-02
 
 Version 0.2.0 consolidates the project around one sequence-first workflow and a

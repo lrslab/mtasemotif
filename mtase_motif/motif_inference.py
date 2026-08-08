@@ -21,6 +21,10 @@ from mtase_motif.methylation_support import (
     validate_motif_support,
     validation_fields,
 )
+from mtase_motif.motif_linking import (
+    apply_known_motif_links,
+    reverse_link_known_motifs,
+)
 from mtase_motif.motifs import (
     canonicalize_iupac_orientation,
     is_informative_iupac,
@@ -299,6 +303,14 @@ def infer_motifs(
     rebase_motif_proteins: Optional[Path] = None,
     methylation_support_tsv: Optional[Path] = None,
     methylation_rescue_unresolved: bool = False,
+    known_motifs_tsv: Optional[Path] = None,
+    known_motif_links_out: Optional[Path] = None,
+    characterized_search_tsv: Optional[Path] = None,
+    characterized_proteins_faa: Optional[Path] = None,
+    characterized_map_tsv: Optional[Path] = None,
+    type_iii_m_search_tsv: Optional[Path] = None,
+    type_iii_r_search_tsv: Optional[Path] = None,
+    gff_path: Optional[Path] = None,
     max_evalue: float = DEFAULT_THRESHOLDS.max_evalue,
     min_pident: float = DEFAULT_THRESHOLDS.min_pident,
     min_qcov: float = DEFAULT_THRESHOLDS.min_qcov,
@@ -404,6 +416,35 @@ def infer_motifs(
         candidate_rows=candidate_rows,
         target_ids=set(target_candidate_ids),
     )
+
+    if known_motifs_tsv is not None:
+        required_paths = {
+            "known_motif_links_out": known_motif_links_out,
+            "characterized_search_tsv": characterized_search_tsv,
+            "characterized_proteins_faa": characterized_proteins_faa,
+        }
+        missing = [name for name, path in required_paths.items() if path is None]
+        if missing:
+            raise MtaseMotifError(
+                "Known-motif reverse linking is missing required input(s): "
+                + ", ".join(missing)
+            )
+        assert known_motif_links_out is not None
+        assert characterized_search_tsv is not None
+        assert characterized_proteins_faa is not None
+        known_link_rows = reverse_link_known_motifs(
+            known_motifs_tsv=known_motifs_tsv,
+            candidates_tsv=candidates_tsv,
+            calls_by_id=results_by_id,
+            characterized_search_tsv=characterized_search_tsv,
+            characterized_proteins_faa=characterized_proteins_faa,
+            characterized_map_tsv=characterized_map_tsv,
+            type_iii_m_search_tsv=type_iii_m_search_tsv,
+            type_iii_r_search_tsv=type_iii_r_search_tsv,
+            gff_path=gff_path,
+            out_tsv=known_motif_links_out,
+        )
+        apply_known_motif_links(results_by_id, known_link_rows)
 
     if candidate_mode and candidate_proteins is not None and blastp is None and len(all_candidate_ids) > 1:
         row = results_by_id.get(candidate_id)

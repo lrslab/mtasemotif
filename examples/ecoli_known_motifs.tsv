@@ -1,0 +1,3 @@
+known_motif_id	motif_iupac	methylation	mod_position	source
+ecoli_gatc	GATC	m6A	2	known_motif_panel
+ecoli_ccwgg	CCWGG	m5C	2	known_motif_panel

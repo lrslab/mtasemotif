@@ -14,6 +14,7 @@ output/
 │   ├── mtase_candidates.tsv
 │   ├── motif_assignments.tsv
 │   ├── methylation_support.tsv   # only with --methylation-support
+│   ├── known_motif_links.tsv     # only with --known-motifs
 │   └── motif_loci.tsv            # only with --list-loci
 ├── artifacts/
 │   └── <candidate_id>/
@@ -33,21 +34,28 @@ columns are not part of the public schema.
 
 ```mermaid
 flowchart LR
+    I["--known-motifs input<br/>1 row per observed motif"]
     C["mtase_candidates.tsv<br/>1 row per candidate"]
     R["results.tsv<br/>1 row per candidate"]
     A["motif_assignments.tsv<br/>1 or more rows per candidate"]
     M["methylation_support.tsv<br/>optional · 1 row per candidate"]
+    K["known_motif_links.tsv<br/>optional · ranked candidates per known motif"]
     L["motif_loci.tsv<br/>optional · 1 row per candidate"]
     C -->|"candidate_id · 1:1"| R
     C -->|"candidate_id · 1:N"| A
     C -.->|"candidate_id · 1:1"| M
+    I -.->|"known_motif_id · 1:N"| K
+    C -.->|"candidate_id · when linked"| K
     C -.->|"candidate_id · 1:1"| L
 ```
 
 Every candidate appears exactly once in both `results.tsv` and
 `details/mtase_candidates.tsv`. Every candidate has at least one assignment
-row, including unresolved candidates. Optional tables also contain one row for
-every candidate when generated.
+row, including unresolved candidates. The optional methylation-support and
+motif-locus tables contain one row per candidate when generated. The optional
+known-motif table is organized by `known_motif_id`, can contain several rows
+per observed motif, and leaves `candidate_id` blank when that motif is
+unresolved.
 
 ## `results.tsv`
 
@@ -93,9 +101,10 @@ as a primary result.
 
 Examples of `methylation_source` include `rebase_withref_exact`,
 `rebase_emboss`, `rebase_cluster_labels`, `methylation_support`, and the
-conservative `named_enzyme_fallback`. Position sources include `rebase_raw`,
-`named_enzyme_fallback`, `motif_unique_base`, `methylation_support`, and
-`provided`.
+conservative `named_enzyme_fallback`. A uniquely linked motif-first input uses
+`known_motif_input`. Position sources include `rebase_raw`,
+`named_enzyme_fallback`, `motif_unique_base`, `methylation_support`,
+`known_motif_input`, and `provided`.
 
 In REBASE notation, `2(6)` means position 2 carries m6A and `2(5)` means
 position 2 carries m5C. The raw notation and any source conflicts are retained
@@ -114,6 +123,11 @@ in `details/motif_assignments.tsv`. A conflict also adds
 | `reference_tcov_pct` | Target coverage, 0–100 percent |
 | `qc_status` | `pass`, `warning`, `review`, or `unresolved` |
 | `warnings` | Semicolon-separated machine-readable warnings |
+
+Motif-first reconciliation uses `known_motif_reverse_link` when a unique
+high-confidence link becomes the primary `assignment_method`, or
+`known_motif_reverse_link_candidate` for a hint retained in the assignment
+audit table.
 
 `qc_status=pass` means that no automated warning was raised. It does not mean
 that the motif has been experimentally validated.
@@ -166,6 +180,47 @@ Support states are `not_applicable`, `not_found`, `insufficient`, `supported`,
 stay blank when no matching observation exists. Numeric zero is written only
 for an observed zero.
 
+### `details/known_motif_links.tsv`
+
+Generated only when `--known-motifs` is supplied. Each observed motif has at
+least one row. Successful searches can have several rows ranked by `rank`; an
+unresolved motif has one row with a blank `candidate_id`.
+
+| Column group | Columns |
+| --- | --- |
+| Observed motif | `known_motif_id`, `observed_motif_iupac`, `methylation`, `mod_position`, `source` |
+| Ranked decision | `candidate_id`, `rank`, `link_state`, `link_confidence`, `link_score` |
+| Characterized reference | `reference_id`, `reference_target_id`, `reference_motif_iupac`, `motif_relation`, `motif_mismatches`, `supporting_reference_count` |
+| Reference alignment | `reference_evalue`, `reference_bits`, `reference_pident_pct`, `reference_qcov_pct`, `reference_tcov_pct` |
+| Type III M evidence | `type_iii_m_reference_id`, `type_iii_m_pident_pct`, `type_iii_m_qcov_pct`, `type_iii_m_tcov_pct` |
+| Type III R neighborhood | `rm_partner_id`, `rm_partner_distance_bp`, `rm_partner_reference_id` |
+| QC | `warnings` |
+
+`reference_id` is the biological REBASE enzyme identifier, while
+`reference_target_id` is the exact protein record searched. `motif_relation`
+is one of `exact`, `iupac_compatible`, `observed_contains_reference`,
+`reference_contains_observed`, `one_mismatch`, or
+`contained_one_mismatch`; `motif_mismatches` counts IUPAC-incompatible
+positions. `supporting_reference_count` counts distinct compatible references.
+
+`link_score` is a 0–1 ranking heuristic and is not a calibrated probability.
+The protein identity and coverage fields use 0–100 percentages.
+`rm_partner_distance_bp` is the intergenic distance to the independently
+detected Type III R candidate; it is blank when coordinates or a qualifying
+partner are unavailable.
+
+Controlled `link_state` values are `linked`, `candidate`, `ambiguous`,
+`alternative`, and `unresolved`. `link_confidence` is `high`, `medium`, `low`,
+or blank. State represents the motif-level decision, whereas confidence
+represents the evidence for an individual row. An `alternative` row can
+therefore have high individual confidence when two enzymes are too close to
+choose.
+
+`linked/high` means a unique high-confidence enzyme attribution. `candidate`
+is evidence worth following up but is not treated as a definitive enzyme.
+`ambiguous` means the leading candidates are too close to choose. In
+particular, one-position motif differences are capped at medium confidence.
+
 ### `details/motif_loci.tsv`
 
 Generated only with `--list-loci`. It contains:
@@ -187,8 +242,11 @@ files are stored under `artifacts/<candidate_id>/`.
 - `run_manifest.json` records schema/software versions, input filenames,
   content hashes and sizes, database manifest hashes, parameters, tool
   versions, relative public output paths, summary counts, and database-source
-  contribution counts. It intentionally excludes absolute input, database,
-  executable, and output paths.
+  contribution counts. When `--known-motifs` is used, the manifest also
+  records the known-motif input, enables `known_motif_reverse_linking`, records
+  `known_motif_rm_window_bp`, and lists the optional
+  `details/known_motif_links.tsv` output. It intentionally excludes absolute
+  input, database, executable, and output paths.
 - `logs/run.jsonl` contains diagnostic events for the local run.
 
 ## Null and compatibility conventions
