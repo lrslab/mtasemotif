@@ -1,0 +1,8 @@
+cff-version: "1.2.0"
+message: "Please cite this software and report the version or commit used."
+type: software
+title: "mtase-motif"
+authors:
+  - name: "LRSLab"
+repository-code: "https://github.com/lrslab/mtasemotif"
+license: MIT

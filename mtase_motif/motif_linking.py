@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from mtase_motif.candidate_discovery import GeneCoord, gene_distance, parse_gff_coords
-from mtase_motif.methylation import methylation_labels, normalize_methylation
+from mtase_motif.methylation import methylation_labels, methylation_position, normalize_methylation
 from mtase_motif.motifs import (
     IUPAC_TO_BASES,
     canonicalize_iupac_orientation,
@@ -44,6 +44,15 @@ KNOWN_MOTIF_LINK_COLS = [
     "reference_id",
     "reference_target_id",
     "reference_motif_iupac",
+    "reference_methylation",
+    "reference_mod_position",
+    "reference_methylation_source",
+    "reference_mod_position_source",
+    "reference_metadata_conflict",
+    "reference_metadata_match_state",
+    "methylation_compatibility",
+    "mod_position_compatibility",
+    "reference_orientation",
     "motif_relation",
     "motif_mismatches",
     "reference_evalue",
@@ -89,6 +98,12 @@ class ReferenceEntry:
     reference_id: str
     motif_iupac: str
     methylation: str = ""
+    mod_position: str = ""
+    methylation_source: str = ""
+    mod_position_source: str = ""
+    methylation_conflict: str = ""
+    mod_position_conflict: str = ""
+    metadata_match_state: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +111,8 @@ class MotifRelation:
     label: str
     weight: float
     mismatches: int
+    reference_orientation: str = "forward"
+    reference_offset: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,6 +121,8 @@ class ReferenceEvidence:
     reference: ReferenceEntry
     relation: MotifRelation
     strength: float
+    methylation_compatibility: str = "unknown"
+    mod_position_compatibility: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -152,7 +171,7 @@ def load_known_motifs(path: Path) -> list[KnownMotif]:
 
     motifs: list[KnownMotif] = []
     seen_ids: set[str] = set()
-    seen_values: set[tuple[str, str, str]] = set()
+    seen_values: set[tuple[str, str, str, str]] = set()
     for row_no, row in enumerate(rows, start=2):
         motif = normalize_iupac(row.get(motif_column, ""))
         if not motif:
@@ -193,11 +212,20 @@ def load_known_motifs(path: Path) -> list[KnownMotif]:
                     f"must be between 1 and {len(motif)}"
                 )
             mod_position = str(position)
+            if not _position_matches_chemistry(motif, mod_position, methylation):
+                raise MtaseMotifError(
+                    f"Malformed known-motif TSV at {path}:{row_no}: mod_position "
+                    "base is incompatible with methylation on the displayed strand"
+                )
 
+        # Positions refer to the displayed strand. Reverse-complement strings
+        # describe opposite modified strands, not interchangeable event IDs.
+        source = row.get("source", "").strip() or "user_provided"
         value_key = (
-            canonicalize_iupac_orientation(motif),
+            motif,
             methylation,
             mod_position,
+            source,
         )
         if value_key in seen_values:
             continue
@@ -208,7 +236,7 @@ def load_known_motifs(path: Path) -> list[KnownMotif]:
                 motif_iupac=motif,
                 methylation=methylation,
                 mod_position=mod_position,
-                source=row.get("source", "").strip() or "user_provided",
+                source=source,
             )
         )
     if not motifs:
@@ -216,10 +244,19 @@ def load_known_motifs(path: Path) -> list[KnownMotif]:
     return motifs
 
 
-def motif_relation(observed: str, reference: str) -> Optional[MotifRelation]:
+def motif_relation(
+    observed: str,
+    reference: str,
+    *,
+    observed_position: str = "",
+    reference_position: str = "",
+) -> Optional[MotifRelation]:
     """Classify exact, IUPAC-compatible, contained, or one-mismatch motifs.
 
-    Both strand orientations are evaluated. A one-position incompatibility is
+    Both reference orientations are evaluated against the displayed observation.
+    Position metadata describes the displayed strand, so reverse-complement
+    recognition matching alone does not establish a modified-base match.
+    A one-position incompatibility is
     intentionally a capped, medium-strength relationship rather than an exact
     specificity transfer.
     """
@@ -230,51 +267,58 @@ def motif_relation(observed: str, reference: str) -> Optional[MotifRelation]:
         return None
 
     candidates: list[MotifRelation] = []
-    observed_orientations = tuple(
-        dict.fromkeys([observed_norm, reverse_complement_iupac(observed_norm)])
-    )
-    reference_orientations = tuple(
-        dict.fromkeys([reference_norm, reverse_complement_iupac(reference_norm)])
-    )
-    for obs in observed_orientations:
-        for ref in reference_orientations:
-            if len(obs) == len(ref):
-                mismatches = _iupac_incompatibilities(obs, ref)
-                if mismatches == 0:
-                    label = "exact" if obs == ref else "iupac_compatible"
-                    weight = 1.0 if label == "exact" else 0.97
-                    candidates.append(MotifRelation(label, weight, 0))
-                elif mismatches == 1:
-                    candidates.append(MotifRelation("one_mismatch", 0.72, 1))
-                continue
+    obs = observed_norm
+    for orientation, ref in (
+        ("forward", reference_norm),
+        ("reverse_complement", reverse_complement_iupac(reference_norm)),
+    ):
+        if len(obs) == len(ref):
+            mismatches = _iupac_incompatibilities(obs, ref)
+            if mismatches == 0:
+                label = "exact" if obs == ref else "iupac_compatible"
+                weight = 1.0 if label == "exact" else 0.97
+                candidates.append(MotifRelation(label, weight, 0, orientation))
+            elif mismatches == 1:
+                candidates.append(MotifRelation("one_mismatch", 0.72, 1, orientation))
+            continue
 
-            # Very large length differences usually represent unrelated short
-            # words embedded in bipartite motifs, not the same specificity.
-            if abs(len(obs) - len(ref)) > 4:
-                continue
-            longer, shorter = (obs, ref) if len(obs) > len(ref) else (ref, obs)
-            shorter_is_reference = len(ref) < len(obs)
-            for offset in range(0, len(longer) - len(shorter) + 1):
-                segment = longer[offset : offset + len(shorter)]
-                mismatches = _iupac_incompatibilities(segment, shorter)
-                character_differences = sum(
-                    1 for left, right in zip(segment, shorter) if left != right
+        # Very large length differences usually represent unrelated short
+        # words embedded in bipartite motifs, not the same specificity.
+        if abs(len(obs) - len(ref)) > 4:
+            continue
+        longer, shorter = (obs, ref) if len(obs) > len(ref) else (ref, obs)
+        shorter_is_reference = len(ref) < len(obs)
+        for offset in range(0, len(longer) - len(shorter) + 1):
+            segment = longer[offset : offset + len(shorter)]
+            mismatches = _iupac_incompatibilities(segment, shorter)
+            character_differences = sum(
+                1 for left, right in zip(segment, shorter) if left != right
+            )
+            if mismatches == 0 and character_differences == 0:
+                prefix = (
+                    "observed_contains_reference"
+                    if shorter_is_reference
+                    else "reference_contains_observed"
                 )
-                if mismatches == 0 and character_differences == 0:
-                    prefix = (
-                        "observed_contains_reference"
-                        if shorter_is_reference
-                        else "reference_contains_observed"
+                candidates.append(MotifRelation(
+                    prefix, 0.96, 0, orientation,
+                    offset if shorter_is_reference else -offset,
+                ))
+            elif mismatches == 1 and character_differences == 1:
+                candidates.append(
+                    MotifRelation(
+                        "contained_one_mismatch", 0.68, 1, orientation,
+                        offset if shorter_is_reference else -offset,
                     )
-                    candidates.append(MotifRelation(prefix, 0.96, 0))
-                elif mismatches == 1 and character_differences == 1:
-                    candidates.append(
-                        MotifRelation("contained_one_mismatch", 0.68, 1)
-                    )
+                )
 
     if not candidates:
         return None
-    return max(candidates, key=lambda item: (item.weight, -item.mismatches))
+    return max(candidates, key=lambda item: (
+        item.weight,
+        _position_compatibility(observed_position, reference_position, item) == "compatible",
+        item.reference_orientation == "forward",
+    ))
 
 
 def extract_candidate_neighborhood_proteins(
@@ -383,7 +427,7 @@ def reverse_link_known_motifs(
     )
     exact_reservations = _exact_candidate_reservations(
         known_motifs=known_motifs,
-        candidate_ids=set(candidate_rows),
+        candidate_rows=candidate_rows,
         calls_by_id=calls_by_id,
         characterized_hits=characterized_hits,
         reference_catalog=reference_catalog,
@@ -402,13 +446,17 @@ def reverse_link_known_motifs(
                 known,
                 candidate_id=candidate_id,
                 call=calls_by_id.get(candidate_id, {}),
+                reference_catalog=reference_catalog,
             )
             if call_evidence is not None:
                 evidences.append(call_evidence)
             if not evidences:
                 continue
             evidences.sort(
-                key=lambda item: (item.strength, item.hit.bits), reverse=True
+                key=lambda item: (
+                    not _reference_conflicts(item), item.strength, item.hit.bits,
+                ),
+                reverse=True,
             )
             best = evidences[0]
             supporting_count = len(
@@ -432,6 +480,7 @@ def reverse_link_known_motifs(
                 known,
                 candidate_row=candidate_row,
                 call=calls_by_id.get(candidate_id, {}),
+                reference=best.reference,
             )
             score = _clamp01(
                 0.65 * best.strength
@@ -442,7 +491,10 @@ def reverse_link_known_motifs(
             )
             warnings: list[str] = []
             reserved_motif_id = exact_reservations.get(candidate_id, "")
-            if reserved_motif_id and reserved_motif_id != known.motif_id:
+            if (
+                reserved_motif_id and reserved_motif_id != known.motif_id
+                and best.relation.mismatches
+            ):
                 # A single MTase normally contributes one recognition
                 # specificity. Reserve candidates with strong exact evidence
                 # before ranking mismatch-only links for other observed motifs.
@@ -452,6 +504,14 @@ def reverse_link_known_motifs(
                 warnings.append("motif_relation_one_mismatch")
             if modification_warning:
                 warnings.append(modification_warning)
+            if best.reference.methylation_conflict or best.reference.mod_position_conflict:
+                warnings.append("reference_metadata_conflict")
+            if best.methylation_compatibility == "unknown":
+                warnings.append("reference_methylation_not_compared")
+            if best.mod_position_compatibility == "unknown":
+                warnings.append("mod_position_not_compared")
+            elif best.mod_position_compatibility != "compatible":
+                warnings.append("mod_position_" + best.mod_position_compatibility)
             if type_m_quality >= 0.55 and partner is None:
                 warnings.append("type_iii_r_partner_not_found")
             if _closer_nonmatching_reference(
@@ -465,6 +525,7 @@ def reverse_link_known_motifs(
                 score=score,
                 evidence=best,
                 partner=partner,
+                metadata_conflict=bool(modification_warning) or _reference_conflicts(best),
             )
             if not confidence:
                 continue
@@ -533,6 +594,18 @@ def reverse_link_known_motifs(
                     "reference_id": evidence.reference.reference_id,
                     "reference_target_id": evidence.hit.target,
                     "reference_motif_iupac": evidence.reference.motif_iupac,
+                    "reference_methylation": evidence.reference.methylation,
+                    "reference_mod_position": evidence.reference.mod_position,
+                    "reference_methylation_source": evidence.reference.methylation_source,
+                    "reference_mod_position_source": evidence.reference.mod_position_source,
+                    "reference_metadata_conflict": ";".join(filter(None, (
+                        evidence.reference.methylation_conflict,
+                        evidence.reference.mod_position_conflict,
+                    ))),
+                    "reference_metadata_match_state": evidence.reference.metadata_match_state,
+                    "methylation_compatibility": evidence.methylation_compatibility,
+                    "mod_position_compatibility": evidence.mod_position_compatibility,
+                    "reference_orientation": evidence.relation.reference_orientation,
                     "motif_relation": evidence.relation.label,
                     "motif_mismatches": str(evidence.relation.mismatches),
                     "reference_evalue": f"{evidence.hit.evalue:g}",
@@ -559,13 +632,13 @@ def reverse_link_known_motifs(
 def _exact_candidate_reservations(
     *,
     known_motifs: list[KnownMotif],
-    candidate_ids: set[str],
+    candidate_rows: dict[str, dict[str, str]],
     calls_by_id: dict[str, dict[str, str]],
     characterized_hits: dict[str, list[SearchHit]],
     reference_catalog: dict[str, ReferenceEntry],
 ) -> dict[str, str]:
     reservations: dict[str, str] = {}
-    for candidate_id in candidate_ids:
+    for candidate_id, candidate_row in candidate_rows.items():
         choices: list[tuple[float, str]] = []
         for known in known_motifs:
             evidences = _matching_reference_evidence(
@@ -577,10 +650,18 @@ def _exact_candidate_reservations(
                 known,
                 candidate_id=candidate_id,
                 call=calls_by_id.get(candidate_id, {}),
+                reference_catalog=reference_catalog,
             )
             if call_evidence is not None:
                 evidences.append(call_evidence)
-            exact = [evidence for evidence in evidences if evidence.relation.mismatches == 0]
+            exact = [
+                evidence for evidence in evidences
+                if evidence.relation.mismatches == 0 and not _reference_conflicts(evidence)
+                and not _modification_compatibility(
+                    known, candidate_row=candidate_row,
+                    call=calls_by_id.get(candidate_id, {}), reference=evidence.reference,
+                )[1]
+            ]
             if not exact:
                 continue
             best = max(exact, key=lambda evidence: (evidence.strength, evidence.hit.bits))
@@ -618,9 +699,9 @@ def apply_known_motif_links(
             continue
         if link.get("link_state") == "linked" and link.get("link_confidence") == "high":
             current = normalize_iupac(row.get("motif_iupac", ""))
-            if row.get("method") == "known_motif_reverse_link" and motif_relation(
-                current, known_motif
-            ) is None:
+            if row.get("method") == "known_motif_reverse_link" and (
+                current, row.get("methylation", ""), row.get("mod_position", "")
+            ) != (known_motif, link.get("methylation", ""), link.get("mod_position", "")):
                 _set_known_hint(row, link)
                 _append_warning(row, "multiple_known_motifs_link_to_candidate")
                 continue
@@ -646,7 +727,7 @@ def apply_known_motif_links(
                 row["methylation_source"] = ""
             row["mod_position"] = link.get("mod_position", "")
             row["mod_position_source"] = (
-                "known_motif_input" if row["mod_position"] else ""
+                "known_motif_input" if row["mod_position"] else "known_motif_input_unknown"
             )
             row["confidence"] = "high"
             row["method"] = "known_motif_reverse_link"
@@ -708,17 +789,9 @@ def _matching_reference_evidence(
         reference = catalog.get(hit.target)
         if reference is None or not reference.motif_iupac:
             continue
-        relation = motif_relation(known.motif_iupac, reference.motif_iupac)
-        if relation is None:
-            continue
-        evidences.append(
-            ReferenceEvidence(
-                hit=hit,
-                reference=reference,
-                relation=relation,
-                strength=_sequence_quality(hit) * relation.weight,
-            )
-        )
+        evidence = _reference_evidence(known, hit, reference)
+        if evidence is not None:
+            evidences.append(evidence)
     return evidences
 
 
@@ -727,11 +800,9 @@ def _call_reference_evidence(
     *,
     candidate_id: str,
     call: dict[str, str],
+    reference_catalog: dict[str, ReferenceEntry],
 ) -> Optional[ReferenceEvidence]:
     call_motif = normalize_iupac(call.get("motif_iupac", ""))
-    relation = motif_relation(known.motif_iupac, call_motif)
-    if relation is None:
-        return None
     hit = SearchHit(
         query=candidate_id,
         target=call.get("hit_id", "") or "sequence_first_call",
@@ -743,17 +814,85 @@ def _call_reference_evidence(
     )
     if hit.pident < 25.0 or hit.qcov < 40.0 or hit.tcov < 35.0:
         return None
-    reference = ReferenceEntry(
+    # Prefer the characterized record when the sequence-first hit names the
+    # same reference; a conflicting/empty fallback must not bypass its metadata.
+    reference = reference_catalog.get(hit.target) or ReferenceEntry(
         protein_id=hit.target,
         reference_id=call.get("hit_id", "") or "sequence_first_call",
         motif_iupac=call_motif,
         methylation=normalize_methylation(call.get("methylation", "")),
+        mod_position=_reference_position(call),
+        methylation_source=call.get("methylation_source", ""),
+        mod_position_source=call.get("mod_position_source", ""),
+        methylation_conflict=call.get("methylation_conflict", ""),
+        mod_position_conflict=call.get("mod_position_conflict", ""),
     )
+    return _reference_evidence(known, hit, reference)
+
+
+def _reference_position(row: dict[str, str]) -> str:
+    if row.get("methylation_conflict") or row.get("mod_position_conflict"):
+        return ""
+    if row.get("mod_position_source") == "known_motif_input_unknown":
+        return ""
+    if row.get("mod_position", "").strip():
+        return row["mod_position"].strip()
+    position = methylation_position(row.get("methylation_raw", "") or row.get("methylation", ""))
+    return str(position) if position is not None else ""
+
+
+def _position_matches_chemistry(motif: str, position: str, methylation: str) -> bool:
+    if not position:
+        return True
+    if not position.isdigit() or not 1 <= int(position) <= len(motif):
+        return False
+    labels = methylation_labels(methylation)
+    expected = {"A" if label == "m6A" else "C" for label in labels}
+    return not expected or bool(expected & IUPAC_TO_BASES[motif[int(position) - 1]])
+
+
+def _position_compatibility(observed: str, reference: str, relation: MotifRelation) -> str:
+    if not observed or not reference:
+        return "unknown"
+    if not observed.isdigit() or not reference.isdigit():
+        return "invalid"
+    if relation.reference_orientation != "forward":
+        # RC maps p to L+1-p AND changes the modified strand. Without an
+        # explicit complementary-strand reference, these are different events.
+        return "opposite_strand"
+    return "compatible" if int(observed) == int(reference) + relation.reference_offset else "conflict"
+
+
+def _reference_evidence(
+    known: KnownMotif, hit: SearchHit, reference: ReferenceEntry,
+) -> Optional[ReferenceEvidence]:
+    relation = motif_relation(
+        known.motif_iupac, reference.motif_iupac,
+        observed_position=known.mod_position, reference_position=reference.mod_position,
+    )
+    if relation is None:
+        return None
+    known_labels = methylation_labels(known.methylation)
+    reference_labels = methylation_labels(reference.methylation)
+    chemistry = (
+        "unknown" if not known_labels or not reference_labels
+        else "compatible" if known_labels & reference_labels else "conflict"
+    )
+    position = _position_compatibility(known.mod_position, reference.mod_position, relation)
+    if not _position_matches_chemistry(reference.motif_iupac, reference.mod_position, reference.methylation):
+        position = "invalid"
     return ReferenceEvidence(
-        hit=hit,
-        reference=reference,
-        relation=relation,
+        hit=hit, reference=reference, relation=relation,
         strength=_sequence_quality(hit) * relation.weight,
+        methylation_compatibility=chemistry, mod_position_compatibility=position,
+    )
+
+
+def _reference_conflicts(evidence: ReferenceEvidence) -> bool:
+    return (
+        bool(evidence.reference.methylation_conflict or evidence.reference.mod_position_conflict)
+        or evidence.methylation_compatibility == "conflict"
+        or evidence.mod_position_compatibility in {"conflict", "opposite_strand", "invalid"}
     )
 
 
@@ -838,6 +977,7 @@ def _link_confidence(
     score: float,
     evidence: ReferenceEvidence,
     partner: Optional[RestrictionPartner],
+    metadata_conflict: bool = False,
 ) -> str:
     hit = evidence.hit
     non_mismatch = evidence.relation.mismatches == 0
@@ -845,7 +985,7 @@ def _link_confidence(
     # A moderate Type III M match can become high confidence only when the
     # independently identified R partner supports the same genomic locus.
     high_guard = hit.pident >= 80.0 or partner is not None
-    if score >= 0.78 and non_mismatch and strong_sequence and high_guard:
+    if score >= 0.78 and non_mismatch and strong_sequence and high_guard and not metadata_conflict:
         return "high"
     if score >= 0.43 and hit.pident >= 30.0 and hit.qcov >= 65.0:
         return "medium"
@@ -877,18 +1017,22 @@ def _modification_compatibility(
     *,
     candidate_row: dict[str, str],
     call: dict[str, str],
+    reference: ReferenceEntry,
 ) -> tuple[float, str]:
     known_labels = methylation_labels(known.methylation)
     if not known_labels:
         return 0.5, ""
-    observed_labels = methylation_labels(call.get("methylation", ""))
-    if not observed_labels:
-        observed_labels = methylation_labels(candidate_row.get("methylation_hint", ""))
-    if not observed_labels:
+    evidence_labels = [
+        methylation_labels(reference.methylation),
+        methylation_labels(call.get("methylation", "")),
+        methylation_labels(candidate_row.get("methylation_hint", "")),
+    ]
+    available = [labels for labels in evidence_labels if labels]
+    if not available:
         return 0.5, ""
-    if known_labels & observed_labels:
-        return 1.0, ""
-    return 0.0, "methylation_type_conflict"
+    if any(not (known_labels & labels) for labels in available):
+        return 0.0, "methylation_type_conflict"
+    return 1.0, ""
 
 
 def _load_reference_catalog(
@@ -909,7 +1053,15 @@ def _load_reference_catalog(
                     or protein_id
                 ),
                 motif_iupac=motif,
-                methylation=normalize_methylation(row.get("methylation", "")),
+                methylation="" if row.get("methylation_conflict") else normalize_methylation(
+                    row.get("methylation", "") or row.get("methylation_raw", "")
+                ),
+                mod_position=_reference_position(row),
+                methylation_source=row.get("methylation_source", ""),
+                mod_position_source=row.get("mod_position_source", ""),
+                methylation_conflict=row.get("methylation_conflict", ""),
+                mod_position_conflict=row.get("mod_position_conflict", ""),
+                metadata_match_state=row.get("metadata_match_state", ""),
             )
 
     with fasta_path.open(errors="ignore") as handle:
@@ -933,6 +1085,8 @@ def _load_reference_catalog(
                 motif_iupac=motif,
                 methylation="",
             )
+    for reference in tuple(catalog.values()):
+        catalog.setdefault(reference.reference_id, reference)
     return catalog
 
 

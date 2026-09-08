@@ -19,8 +19,8 @@ from mtase_motif.db.manifest import (
     load_provider_manifest,
     write_provider_manifest,
 )
-from mtase_motif.methylation import methylation_labels, normalize_methylation
-from mtase_motif.motifs import IUPAC_TO_BASES, normalize_iupac
+from mtase_motif.methylation import methylation_labels, methylation_position, normalize_methylation
+from mtase_motif.motifs import IUPAC_TO_BASES, normalize_iupac, reverse_complement_iupac
 from mtase_motif.util import MtaseMotifError, run_cmd, sha256_file, which
 
 
@@ -102,7 +102,8 @@ class RebaseProvider(Provider):
             withref_records = _parse_withref(withref_dest)
 
         enzymes_tsv = dest_dir / "rebase_enzymes.tsv"
-        records = _merge_rebase_records(_parse_emboss(e_dest, r_dest), withref_records)
+        emboss_records = _parse_emboss(e_dest, r_dest)
+        records = _merge_rebase_records(emboss_records, withref_records)
         _write_rebase_enzymes_tsv(enzymes_tsv, records)
 
         artifacts: list[ProviderArtifact] = [
@@ -137,7 +138,7 @@ class RebaseProvider(Provider):
 
         proteins_dest, protein_source_urls, proteins_note = _stage_optional_proteins(source, dest_dir)
         expanded_paths, expanded_source_urls, expanded_note = _stage_expanded_proteins(
-            source, dest_dir
+            source, dest_dir, records=emboss_records + withref_records
         )
         protein_map_dest = None
         motif_proteins_dest = None
@@ -802,6 +803,8 @@ def _stage_optional_proteins(
 def _stage_expanded_proteins(
     source_dir: Path,
     dest_dir: Path,
+    *,
+    records: list[dict[str, str]],
 ) -> tuple[list[Path], list[str], Optional[str]]:
     if not source_dir.is_dir():
         return [], [], None
@@ -864,7 +867,7 @@ def _stage_expanded_proteins(
     characterized = expanded_dir / "characterized_mtases.faa"
     if characterized.is_file():
         map_path = expanded_dir / "characterized_mtase_map.tsv"
-        _write_characterized_mtase_map(map_path, characterized)
+        _write_characterized_mtase_map(map_path, characterized, records=records)
         staged.append(map_path)
     if not staged:
         return [], [], None
@@ -886,8 +889,15 @@ def _is_methyltransferase_header(header: str) -> bool:
     )
 
 
-def _write_characterized_mtase_map(path: Path, proteins_faa: Path) -> int:
-    rows: list[tuple[str, str, str]] = []
+def _write_characterized_mtase_map(
+    path: Path, proteins_faa: Path, *, records: list[dict[str, str]]
+) -> int:
+    # Preserve source disagreements and multiple motifs before the compact
+    # merge selects one recognition motif for each enzyme.
+    by_enzyme: dict[str, list[dict[str, str]]] = {}
+    for record in records:
+        by_enzyme.setdefault(record.get("enzyme_id", "").strip(), []).append(record)
+    rows: list[dict[str, str]] = []
     with proteins_faa.open(errors="ignore") as handle:
         for raw in handle:
             if not raw.startswith(">"):
@@ -899,13 +909,86 @@ def _write_characterized_mtase_map(path: Path, proteins_faa: Path) -> int:
                 continue
             reference_match = re.search(r"(?:^|\s)REBASE:([^\s;]+)", header)
             reference_id = reference_match.group(1) if reference_match else protein_id
-            rows.append((protein_id, reference_id, motif))
+            rows.append(
+                {
+                    "protein_id": protein_id,
+                    "reference_id": reference_id,
+                    "motif_iupac": motif,
+                    **_characterized_reference_metadata(by_enzyme.get(reference_id, []), motif),
+                }
+            )
+    columns = [
+        "protein_id", "reference_id", "motif_iupac", "methylation", "methylation_raw",
+        "methylation_source", "methylation_conflict", "mod_position", "mod_position_source",
+        "mod_position_conflict", "metadata_match_state",
+    ]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as handle:
-        handle.write("protein_id\treference_id\tmotif_iupac\tmethylation\n")
-        for protein_id, reference_id, motif in rows:
-            handle.write(f"{protein_id}\t{reference_id}\t{motif}\t\n")
+        handle.write("\t".join(columns) + "\n")
+        for row in rows:
+            handle.write("\t".join(row.get(column, "") for column in columns) + "\n")
     return len(rows)
+
+
+def _characterized_reference_metadata(records: list[dict[str, str]], motif: str) -> dict[str, str]:
+    exact = [record for record in records if normalize_iupac(record.get("recognition_seq_iupac", "")) == motif]
+    if not exact:
+        reverse_only = any(
+            normalize_iupac(record.get("recognition_seq_iupac", "")) == reverse_complement_iupac(motif)
+            for record in records
+        )
+        return {"metadata_match_state": "reverse_complement_only" if reverse_only else
+                "motif_mismatch" if records else "not_found"}
+
+    result = {"metadata_match_state": "exact"}
+    typed = [record for record in exact if methylation_labels(record.get("methylation", ""))]
+    chemistries = {normalize_methylation(record["methylation"]) for record in typed}
+    def source(record: dict[str, str]) -> str:
+        return record.get("methylation_source", "") or record.get("evidence", "")
+
+    conflicts = _merge_semicolon_values(*(record.get("methylation_conflict", "") for record in exact))
+    if len(chemistries) > 1:
+        conflicts = _merge_semicolon_values(conflicts, *(
+            f"{source(record)}={normalize_methylation(record['methylation'])}" for record in typed
+        ))
+    if conflicts:
+        return {**result, "methylation_conflict": conflicts}
+    if not chemistries:
+        return result
+
+    chemistry = next(iter(chemistries))
+    result.update(
+        methylation=chemistry,
+        methylation_source=_merge_semicolon_values(*(source(record) for record in typed)),
+    )
+    positions: dict[int, list[dict[str, str]]] = {}
+    non_scalar_position = False
+    for record in typed:
+        raw = record.get("methylation_raw", "")
+        # A scalar position cannot express mixed chemistries or a partially
+        # unknown multi-site annotation. Missing annotations remain missing.
+        tokens = set(re.findall(r"(\d+|\?)\s*\([456]\)", raw))
+        if len(tokens) > 1:
+            non_scalar_position = True
+        if len(methylation_labels(chemistry)) != 1 or "?" in tokens:
+            continue
+        position = methylation_position(raw, motif_length=len(motif))
+        base = "A" if chemistry == "m6A" else "C"
+        if position is not None and base in IUPAC_TO_BASES[motif[position - 1]]:
+            positions.setdefault(position, []).append(record)
+    if len(positions) > 1:
+        result["mod_position_conflict"] = _merge_semicolon_values(*(
+            f"{source(record)}={record.get('methylation_raw', '')}"
+            for position_records in positions.values() for record in position_records
+        ))
+    elif positions and not non_scalar_position:
+        position, supporting = next(iter(positions.items()))
+        result["mod_position"] = str(position)
+        result["mod_position_source"] = _merge_semicolon_values(*(source(record) for record in supporting))
+        result["methylation_raw"] = _merge_semicolon_values(*(record.get("methylation_raw", "") for record in supporting))
+    # Do not expose unresolvable raw positions to loaders that fall back to
+    # parsing methylation_raw when the explicit position is blank.
+    return result
 
 
 def _find_optional_proteins_files(source_dir: Path) -> list[Path]:
@@ -1226,12 +1309,22 @@ def _merge_rebase_records(
                 current.get("names", ""), incoming.get("names", "")
             )
             incoming_motif = normalize_iupac(incoming.get("recognition_seq_iupac", ""))
+            current_motif = normalize_iupac(current.get("recognition_seq_iupac", ""))
+            if incoming_motif and incoming_motif != current_motif:
+                # Chemistry and raw positions belong to their source motif,
+                # including its displayed orientation. Do not carry them into
+                # a changed motif just because the enzyme name is unchanged.
+                for key in (
+                    "methylation", "methylation_raw", "methylation_source", "methylation_conflict",
+                    "mod_position", "mod_position_source", "mod_position_conflict",
+                ):
+                    current[key] = incoming.get(key, "")
             if incoming_motif:
                 current["recognition_seq_iupac"] = incoming_motif
 
             incoming_methylation = normalize_methylation(incoming.get("methylation", ""))
             current_methylation = normalize_methylation(current.get("methylation", ""))
-            if incoming_methylation:
+            if incoming_methylation and incoming_motif == normalize_iupac(current.get("recognition_seq_iupac", "")):
                 if current_methylation and current_methylation != incoming_methylation:
                     current["methylation_conflict"] = _merge_semicolon_values(
                         current.get("methylation_conflict", ""),

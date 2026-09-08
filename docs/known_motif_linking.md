@@ -32,7 +32,7 @@ per row. The preferred headers below are exact, lower-case names;
 | `known_motif_id` | No | Unique input identifier; generated when omitted |
 | `motif_iupac` | Yes | Observed recognition motif in valid IUPAC notation |
 | `methylation` | No | Modification class: `m6A`, `m5C`, `m4C`, or a slash-separated combination; recognized text variants are normalized |
-| `mod_position` | No | Plain 1-based integer for the modified base in the displayed motif |
+| `mod_position` | No | Plain 1-based integer for the modified base on the displayed motif strand |
 | `source` | No | Free-text experimental provenance; defaults to `user_provided` |
 
 Minimal valid input:
@@ -63,10 +63,22 @@ generated examples and should be used for new files.
 
 Ready-to-run files are included for [AP1](../examples/ap1_known_motifs.tsv)
 and [*E. coli*](../examples/ecoli_known_motifs.tsv). Reverse-complement
-duplicates with the same modification metadata are collapsed. Invalid IUPAC
+rows are retained as distinct source events, including when position metadata
+is missing. Only identical oriented motif, normalized chemistry, position and
+source records are collapsed. Invalid IUPAC
 values, methylation values that cannot resolve to a supported class, duplicate
-IDs, non-integer positions, and out-of-range modification positions stop the
+IDs, non-integer positions, out-of-range modification positions, and positions
+whose base cannot carry the supplied chemistry stop the
 run with a specific input error.
+
+A supplied position addresses the displayed strand: `GACT`, m6A, position 2
+specifies its A. Reversing the recognition string to `AGTC` and replacing 2
+with 3 would point to T on the opposite strand, and is invalid as an m6A input.
+Recognition-family equivalence alone therefore does not establish event
+equivalence. This interface has no separate modified-strand field; keep
+source strand distinctions in the experimental event table. A blank position
+stays unknown after reverse linking, even when sequence-only rules could
+infer a unique candidate base.
 
 ## Run
 
@@ -109,6 +121,20 @@ III M match needs independent R-neighborhood support to become a
 high-confidence link; an exact, high-identity orphan MTase such as Dam does
 not.
 
+Explicit chemistry conflicts with the selected reference or candidate evidence,
+conflicting reference metadata, and incompatible known reference positions
+cannot produce `linked/high`. Reference positions are compared with alignment
+offsets only on the same displayed strand. An otherwise matching reference
+on the opposite strand is recorded as `opposite_strand`. When both positions
+are known, that evidence is capped below high confidence. Missing chemistry or
+position is recorded as `unknown`, with a warning; a strong writer link can
+still be high without claiming that the missing property was validated.
+
+Expanded reference maps now retain chemistry, position and provenance from
+matching enzyme records. Re-fetch and re-index REBASE to regenerate this
+metadata for an older cache. Legacy maps remain readable, but missing fields
+do not count as chemical or positional confirmation.
+
 ## Interpreting the result
 
 The complete ranking is written to `details/known_motif_links.tsv`. It has one
@@ -133,4 +159,7 @@ Only a unique `linked/high` result can become the primary assignment in
 `results.tsv`. If it conflicts with the previous sequence-first call, the old
 call is retained as an alternate and a warning is emitted. `candidate` and
 `ambiguous` results remain hints and never overwrite the primary assignment.
+Distinct known events for the same candidate remain separate in the link table;
+the candidate's single primary row is not silently overwritten by a later
+event with different chemistry or position.
 See [Output Schema](output_schema.md) for every output column and null rule.

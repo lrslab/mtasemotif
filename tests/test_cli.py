@@ -75,7 +75,7 @@ def test_build_run_plan_uses_native_steps(tmp_path: Path) -> None:
 
     plan = build_run_plan(ctx)
 
-    assert plan[0] == "Call genes with Prodigal"
+    assert plan[0] == "Call genes with Prodigal (genetic code 11)"
     assert "Search whole proteome against the REBASE protein index" in plan
     assert "Search candidates against the REBASE protein index" in plan
     assert all("locus" not in step.lower() for step in plan)
@@ -454,17 +454,25 @@ def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch) -> No
     assert captured["cfg"].rebase_search_backend == "blastp"
 
 
+@pytest.mark.parametrize("genetic_code,provided_proteins", [(11, False), (4, False), (4, True)])
 def test_run_cli_from_genome_writes_mtase_and_motif_results(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    genetic_code: int,
+    provided_proteins: bool,
 ) -> None:
     genome = tmp_path / "genome.fa"
     genome.write_text(">contig\n" + "ATG" * 500 + "\n")
     db_dir = tmp_path / "db"
     out_dir = tmp_path / "results"
     _seed_ready_runtime_db(db_dir)
+    expected_code = genetic_code
+    proteins = tmp_path / "provided.faa"
+    proteins.write_text(">contig_1\nMAAAAAAAAAA\n")
 
-    def fake_prodigal(*, genome: Path, proteins_out: Path, gff_out: Path) -> None:
+    def fake_prodigal(*, genome: Path, proteins_out: Path, gff_out: Path, genetic_code: int) -> None:
+        assert not provided_proteins
+        assert genetic_code == expected_code
         assert genome == tmp_path / "genome.fa"
         proteins_out.parent.mkdir(parents=True, exist_ok=True)
         proteins_out.write_text(">contig_1\nMAAAAAAAAAA\n")
@@ -510,6 +518,8 @@ def test_run_cli_from_genome_writes_mtase_and_motif_results(
             str(out_dir),
             "--rebase-search-backend",
             "blastp",
+            *(["--genetic-code", str(genetic_code)] if genetic_code != 11 else []),
+            *(["--proteins", str(proteins)] if provided_proteins else []),
         ],
     )
 
@@ -539,7 +549,30 @@ def test_run_cli_from_genome_writes_mtase_and_motif_results(
     assert manifest["inputs"]["genome"]["name"] == "genome.fa"
     assert "path" not in manifest["inputs"]["genome"]
     assert manifest["outputs"]["results"] == "results.tsv"
+    assert manifest["parameters"]["genetic_code"] == (None if provided_proteins else expected_code)
     assert str(tmp_path) not in (out_dir / "run_manifest.json").read_text()
+
+
+@pytest.mark.parametrize("genetic_code", [0, 7, 17, 26, True])
+def test_run_config_rejects_unsupported_genetic_code(tmp_path: Path, genetic_code) -> None:
+    with pytest.raises(MtaseMotifError, match="Unsupported Prodigal genetic code"):
+        RunConfig(tmp_path / "genome.fa", tmp_path / "db", tmp_path / "out",
+                  genetic_code=genetic_code).normalized()
+
+
+@pytest.mark.parametrize("genetic_code", [None, 4])
+def test_prodigal_command_selects_genetic_code(tmp_path: Path, monkeypatch, genetic_code) -> None:
+    def fake_run(command, **kwargs):
+        assert command[command.index("-g") + 1] == str(11 if genetic_code is None else genetic_code)
+        assert command[command.index("-p") + 1] == "single"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(runner_module, "which", lambda name: "/fake/prodigal")
+    monkeypatch.setattr(runner_module.subprocess, "run", fake_run)
+    runner_module._run_prodigal(
+        genome=tmp_path / "genome.fa", proteins_out=tmp_path / "proteins.faa",
+        gff_out=tmp_path / "genes.gff", **({} if genetic_code is None else {"genetic_code": genetic_code}),
+    )
 
 
 def test_run_pipeline_passes_rebase_search_backend_to_both_searches(

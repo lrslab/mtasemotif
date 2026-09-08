@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Added `run --genetic-code` for explicit Prodigal translation-table selection,
+  retaining table 11 by default and recording the applied code in the manifest.
+- Prevented high-confidence motif-first links from explicit chemical,
+  modified-position or reference-source conflicts; added auditable reference
+  modification, provenance, compatibility and orientation fields.
+- Preserved reverse-complement input rows as distinct source events. Only
+  identical oriented motif, chemistry, position and source records collapse.
+  Supplied positions must be chemically compatible with their displayed base.
+- Preserved absent experimental positions as unknown through reconciliation
+  and output derivation; sequence-first position inference remains available.
+- Added regression checks for source conflicts, reference aliases, containment
+  offsets, opposite modified strands and missing metadata.
+
 ## 0.3.0 - 2026-08-09
 
 Version 0.3.0 adds an optional motif-first reverse-linking workflow for cases

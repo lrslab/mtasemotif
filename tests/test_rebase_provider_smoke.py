@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import shutil
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from mtase_motif.config import DbLayout
 from mtase_motif.db.providers.rebase import RebaseProvider
 import mtase_motif.db.providers.rebase as rebase_provider
+from mtase_motif.motif_linking import _load_reference_catalog
 from mtase_motif.util import MtaseMotifError
 
 
@@ -279,14 +281,213 @@ def test_rebase_provider_stages_expanded_motif_linking_sets(tmp_path: Path) -> N
     assert (expanded / "type_iii_m.faa").is_file()
     assert (expanded / "type_iii_r.faa").is_file()
     map_lines = (expanded / "characterized_mtase_map.tsv").read_text().splitlines()
-    assert map_lines[0] == "protein_id\treference_id\tmotif_iupac\tmethylation"
-    assert "M.Known\tM.Known\tCGAAG\t" in map_lines[1:]
+    rows = list(csv.DictReader(map_lines, delimiter="\t"))
+    assert rows[0]["protein_id"] == "M.Known"
+    assert rows[0]["motif_iupac"] == "CGAAG"
+    assert rows[0]["methylation"] == ""
+    assert rows[0]["mod_position"] == ""
+    assert rows[0]["metadata_match_state"] == "not_found"
 
     # Role-specific Type III files must not leak into the compact DB used for
     # ordinary whole-proteome candidate discovery.
     compact = (latest / "rebase_proteins.faa").read_text()
     assert ">M.Gold motif=GATC\n" in compact
     assert "TypeThree" not in compact
+
+
+def test_characterized_map_propagates_exact_chemistry_and_position(tmp_path: Path) -> None:
+    src = tmp_path / "source"
+    src.mkdir()
+    _write_rebase_emboss_files(src)
+    (src / "withref.txt").write_text(
+        "<1>M.FiveC\n<5>CCWGG\n<6>2(5)\n"
+        "<1>M.FourC\n<5>TCTTC\n<6>2(4)\n"
+        "<1>M.UnknownPosition\n<5>GATC\n<6>?(6)\n"
+    )
+    (src / "All_REBASE_Gold_Standards_Protein.txt").write_text(
+        ">M.FiveC CCWGG\nMPEPTIDE\n"
+    )
+    (src / "characterized_mtases.faa").write_text(
+        ">M.FiveC motif=CCWGG\nMPEPTIDE\n"
+        ">M.FourC motif=TCTTC\nMSECOND\n"
+        ">M.UnknownPosition motif=GATC\nMTHIRD\n"
+        ">M.UnannotatedDam motif=GATC\nMFOURTH\n"
+    )
+    layout = DbLayout(db_dir=tmp_path / "db")
+    layout.ensure_dirs()
+    manifest = RebaseProvider(layout).fetch(source=src)
+    latest = layout.rebase_dir / manifest.version
+    map_path = latest / "expanded" / "characterized_mtase_map.tsv"
+    with map_path.open() as handle:
+        rows = {row["protein_id"]: row for row in csv.DictReader(handle, delimiter="\t")}
+
+    for protein_id, chemistry in (("M.FiveC", "m5C"), ("M.FourC", "m4C")):
+        assert rows[protein_id]["methylation"] == chemistry
+        assert rows[protein_id]["mod_position"] == "2"
+        assert rows[protein_id]["methylation_source"] == "rebase_withref_exact"
+        assert rows[protein_id]["mod_position_source"] == "rebase_withref_exact"
+        assert rows[protein_id]["metadata_match_state"] == "exact"
+    assert rows["M.UnknownPosition"]["methylation"] == "m6A"
+    assert rows["M.UnknownPosition"]["mod_position"] == ""
+    assert rows["M.UnannotatedDam"]["methylation"] == ""
+    assert rows["M.UnannotatedDam"]["mod_position"] == ""
+    assert rows["M.UnannotatedDam"]["metadata_match_state"] == "not_found"
+    assert any(artifact.path.endswith("expanded/characterized_mtase_map.tsv") for artifact in manifest.artifacts)
+    catalog = _load_reference_catalog(latest / "expanded" / "characterized_mtases.faa", map_tsv=map_path)
+    assert (catalog["M.FiveC"].methylation, catalog["M.FiveC"].mod_position) == ("m5C", "2")
+    assert (catalog["M.FourC"].methylation, catalog["M.FourC"].mod_position) == ("m4C", "2")
+    assert catalog["M.UnknownPosition"].mod_position == ""
+    assert catalog["M.UnannotatedDam"].methylation == ""
+
+
+def test_changed_motif_does_not_inherit_chemistry_in_expanded_or_compact_maps(tmp_path: Path) -> None:
+    src = tmp_path / "source"
+    src.mkdir()
+    _write_rebase_emboss_files(src)
+    (src / "emboss_e.txt").write_text("M.Changed GATC\n")
+    (src / "emboss_r.txt").write_text("M.Changed\nSynthetic organism\n\n2(6)\nsource\nsuppliers\n0\n//\n")
+    (src / "withref.txt").write_text("<1>M.Changed\n<5>GCGC\n<6>\n")
+    (src / "All_REBASE_Gold_Standards_Protein.txt").write_text(">M.Changed GCGC\nMPEPTIDE\n")
+    (src / "characterized_mtases.faa").write_text(">M.Changed motif=GCGC\nMPEPTIDE\n")
+    layout = DbLayout(db_dir=tmp_path / "db")
+    layout.ensure_dirs()
+    manifest = RebaseProvider(layout).fetch(source=src)
+    latest = layout.rebase_dir / manifest.version
+    with (latest / "expanded" / "characterized_mtase_map.tsv").open() as handle:
+        expanded = next(csv.DictReader(handle, delimiter="\t"))
+    assert expanded["motif_iupac"] == "GCGC"
+    assert expanded["methylation"] == ""
+    assert expanded["mod_position"] == ""
+    with (latest / "rebase_protein_map.tsv").open() as handle:
+        compact = next(csv.DictReader(handle, delimiter="\t"))
+    assert compact["methylation"] == ""
+    assert compact["methylation_raw"] == ""
+    assert compact["methylation_source"] == ""
+    # Reindexing loads the staged enzyme table; it must not resurrect the old
+    # 2(6) annotation by parsing raw metadata or filling from merged evidence.
+    reloaded = rebase_provider._load_rebase_enzymes_tsv(latest / "rebase_enzymes.tsv")
+    remapped = rebase_provider._build_rebase_protein_map(
+        records=reloaded, proteins_faa=latest / "rebase_proteins.faa"
+    )
+    assert remapped[0]["methylation"] == ""
+    assert remapped[0]["methylation_raw"] == ""
+    catalog = _load_reference_catalog(latest / "rebase_proteins.faa", map_tsv=latest / "rebase_protein_map.tsv")
+    assert catalog["M.Changed"].methylation == ""
+    assert catalog["M.Changed"].mod_position == ""
+
+
+@pytest.mark.parametrize(
+    ("old_motif", "old_raw", "new_motif", "new_raw", "expected_chemistry"),
+    [
+        ("GATC", "2(6)", "GCGC", "", ""),
+        ("GATC", "2(6)", "GCGC", "2(5)", "m5C"),
+        ("GATC", "2(6)", "GCGC", "?(5)", "m5C"),
+        ("TCTTC", "2(4)", "GAAGA", "", ""),
+        ("", "2(6)", "GCGC", "", ""),
+    ],
+)
+def test_compact_merge_replaces_motif_bound_metadata(
+    tmp_path: Path, old_motif: str, old_raw: str, new_motif: str, new_raw: str,
+    expected_chemistry: str,
+) -> None:
+    source = tmp_path / "withref.txt"
+    source.write_text(f"<1>M.Synthetic\n<5>{old_motif}\n<6>{old_raw}\n")
+    old = rebase_provider._parse_withref(source)
+    old[0].update(mod_position="2", mod_position_source="old_source", mod_position_conflict="old_position_conflict",
+                  methylation_conflict="old_chemistry_conflict")
+    source.write_text(f"<1>M.Synthetic\n<5>{new_motif}\n<6>{new_raw}\n")
+    new = rebase_provider._parse_withref(source)
+    merged = rebase_provider._merge_rebase_records(old, new)[0]
+    assert merged["recognition_seq_iupac"] == new_motif
+    assert merged["methylation"] == expected_chemistry
+    assert merged["methylation_raw"] == new_raw
+    assert merged["methylation_source"] == ("rebase_withref_exact" if expected_chemistry else "")
+    assert merged["methylation_conflict"] == ""
+    for key in ("mod_position", "mod_position_source", "mod_position_conflict"):
+        assert merged[key] == ""
+
+
+def test_compact_merge_does_not_use_motifless_metadata_or_erase_same_motif_support(tmp_path: Path) -> None:
+    source = tmp_path / "withref.txt"
+    source.write_text("<1>M.Synthetic\n<5>CCWGG\n<6>2(5)\n")
+    original = rebase_provider._parse_withref(source)
+    for later_motif, later_raw in (("", "2(4)"), ("CCWGG", "")):
+        source.write_text(f"<1>M.Synthetic\n<5>{later_motif}\n<6>{later_raw}\n")
+        merged = rebase_provider._merge_rebase_records(original, rebase_provider._parse_withref(source))[0]
+        assert merged["recognition_seq_iupac"] == "CCWGG"
+        assert merged["methylation"] == "m5C"
+        assert merged["methylation_raw"] == "2(5)"
+        assert merged["methylation_conflict"] == ""
+
+
+def test_compact_merge_new_motif_conflict_does_not_restore_old_raw(tmp_path: Path) -> None:
+    source = tmp_path / "withref.txt"
+    source.write_text("<1>M.Synthetic\n<5>GATC\n<6>2(6)\n")
+    original = rebase_provider._parse_withref(source)
+    source.write_text("<1>M.Synthetic\n<5>CCWGG\n<6>\n")
+    incoming = rebase_provider._parse_withref(source)
+    incoming[0]["methylation_conflict"] = "source_one=m5C;source_two=m4C"
+    merged = rebase_provider._merge_rebase_records(original, incoming)
+    path = tmp_path / "enzymes.tsv"
+    rebase_provider._write_rebase_enzymes_tsv(path, merged)
+    reloaded = rebase_provider._load_rebase_enzymes_tsv(path)
+    assert reloaded[0]["methylation"] == ""
+    assert reloaded[0]["methylation_raw"] == ""
+    assert reloaded[0]["methylation_conflict"] == incoming[0]["methylation_conflict"]
+
+
+def test_characterized_map_does_not_borrow_alias_rc_or_conflicting_metadata(tmp_path: Path) -> None:
+    records_path = tmp_path / "withref.txt"
+    records_path.write_text(
+        "<1>M.Reverse\n<5>TCTTC\n<6>2(4)\n"
+        "<1>M.Other\n<5>CCWGG\n<6>2(5)\n"
+        "<1>M.Conflict\n<5>CCWGG\n<6>2(5)\n"
+        "<1>M.Conflict\n<5>CCWGG\n<6>2(4)\n"
+        "<1>M.PosConflict\n<5>CCWGG\n<6>1(5)\n"
+        "<1>M.PosConflict\n<5>CCWGG\n<6>2(5)\n"
+        "<1>M.MultiPosition\n<5>CCWGG\n<6>1(5),2(5)\n"
+        "<1>M.MultiPosition\n<5>CCWGG\n<6>2(5)\n"
+        "<1>M.Mismatch\n<5>GATC\n<6>2(6)\n"
+    )
+    records = rebase_provider._parse_withref(records_path)
+    records[1]["names"] = "M.Other,M.Alias"
+    proteins = tmp_path / "proteins.faa"
+    proteins.write_text(
+        ">M.Reverse motif=GAAGA\nMPEPTIDE\n"
+        ">M.Alias motif=CCWGG\nMSECOND\n"
+        ">M.Conflict motif=CCWGG\nMTHIRD\n"
+        ">M.PosConflict motif=CCWGG\nMFOURTH\n"
+        ">M.MultiPosition motif=CCWGG\nMFIFTH\n"
+        ">M.Mismatch motif=GCGC\nMSIXTH\n"
+    )
+    output = tmp_path / "map.tsv"
+    rebase_provider._write_characterized_mtase_map(output, proteins, records=records)
+    with output.open() as handle:
+        rows = {row["protein_id"]: row for row in csv.DictReader(handle, delimiter="\t")}
+    for name in ("M.Reverse", "M.Alias", "M.Conflict", "M.Mismatch"):
+        assert rows[name]["methylation"] == ""
+        assert rows[name]["mod_position"] == ""
+        assert rows[name]["methylation_raw"] == ""
+    assert rows["M.Reverse"]["metadata_match_state"] == "reverse_complement_only"
+    assert rows["M.Alias"]["metadata_match_state"] == "not_found"
+    assert rows["M.Mismatch"]["metadata_match_state"] == "motif_mismatch"
+    assert "m5C" in rows["M.Conflict"]["methylation_conflict"]
+    assert "m4C" in rows["M.Conflict"]["methylation_conflict"]
+    assert rows["M.PosConflict"]["methylation"] == "m5C"
+    assert rows["M.PosConflict"]["mod_position"] == ""
+    assert rows["M.PosConflict"]["methylation_raw"] == ""
+    assert "1(5)" in rows["M.PosConflict"]["mod_position_conflict"]
+    assert "2(5)" in rows["M.PosConflict"]["mod_position_conflict"]
+    assert rows["M.MultiPosition"]["methylation"] == "m5C"
+    assert rows["M.MultiPosition"]["mod_position"] == ""
+    assert rows["M.MultiPosition"]["methylation_raw"] == ""
+    catalog = _load_reference_catalog(proteins, map_tsv=output)
+    assert catalog["M.Reverse"].mod_position == ""
+    assert catalog["M.Reverse"].metadata_match_state == "reverse_complement_only"
+    assert catalog["M.Conflict"].methylation == ""
+    assert catalog["M.Conflict"].methylation_conflict
+    assert catalog["M.PosConflict"].mod_position == ""
+    assert catalog["M.PosConflict"].mod_position_conflict
 
 
 def test_rebase_protein_map_uses_motif_from_protein_header(tmp_path: Path) -> None:

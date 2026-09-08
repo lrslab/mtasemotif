@@ -542,7 +542,8 @@ def resolve_run_context(cfg: RunConfig) -> RunContext:
 
 def build_run_plan(ctx: RunContext) -> list[str]:
     steps = [
-        "Use provided proteins" if ctx.cfg.proteins_faa is not None else "Call genes with Prodigal",
+        "Use provided proteins" if ctx.cfg.proteins_faa is not None
+        else f"Call genes with Prodigal (genetic code {ctx.cfg.genetic_code})",
         "Scan proteins against the Pfam MTase subset",
         "Scan proteins against the TIGRFAMs subset" if ctx.tigr_subset is not None else "Skip TIGRFAMs scan",
         "Search whole proteome against the REBASE protein index",
@@ -590,7 +591,12 @@ def run_pipeline(
     log = logger or logging.getLogger("mtase_motif.runner")
     _log_step(log, "gene_calling", ctx.cfg.proteins_faa or ctx.cfg.genome_fasta)
     if ctx.cfg.proteins_faa is None:
-        _run_prodigal(genome=ctx.cfg.genome_fasta, proteins_out=ctx.proteins_faa, gff_out=ctx.gff_path)
+        _run_prodigal(
+            genome=ctx.cfg.genome_fasta,
+            proteins_out=ctx.proteins_faa,
+            gff_out=ctx.gff_path,
+            genetic_code=ctx.cfg.genetic_code,
+        )
     else:
         write_placeholder_gff(ctx.gff_path)
 
@@ -888,6 +894,7 @@ def write_run_manifest(ctx: RunContext, *, jobs: int) -> None:
             },
             "parameters": {
                 "jobs": jobs,
+                "genetic_code": ctx.cfg.genetic_code if ctx.cfg.proteins_faa is None else None,
                 "list_loci": ctx.cfg.list_loci,
                 "keep_work": ctx.cfg.keep_work,
                 "rebase_search_backend": ctx.cfg.rebase_search_backend,
@@ -971,7 +978,7 @@ def _log_step(logger: logging.Logger, step: str, target: Path) -> None:
     logger.info("pipeline_step=%s target=%s", step, target)
 
 
-def _run_prodigal(*, genome: Path, proteins_out: Path, gff_out: Path) -> None:
+def _run_prodigal(*, genome: Path, proteins_out: Path, gff_out: Path, genetic_code: int = 11) -> None:
     prodigal = which("prodigal")
     if prodigal is None:
         raise MtaseMotifError("prodigal not found in PATH")
@@ -989,6 +996,8 @@ def _run_prodigal(*, genome: Path, proteins_out: Path, gff_out: Path) -> None:
             "gff",
             "-p",
             "single",
+            "-g",
+            str(genetic_code),
             "-q",
         ],
         capture_output=True,

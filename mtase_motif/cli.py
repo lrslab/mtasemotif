@@ -716,6 +716,13 @@ def run(
         readable=True,
         help="Optional proteins FASTA; skips gene calling.",
     ),
+    genetic_code: int = typer.Option(
+        11,
+        "--genetic-code",
+        min=1,
+        max=25,
+        help="Prodigal translation table (default 11). Ignored when --proteins is supplied.",
+    ),
     list_loci: bool = typer.Option(
         False,
         "--list-loci",
@@ -903,6 +910,7 @@ def run(
         db_dir=db_dir,
         out_dir=out,
         proteins_faa=proteins,
+        genetic_code=genetic_code,
         list_loci=list_loci,
         keep_work=keep_work,
         methylation_support_tsv=methylation_support,

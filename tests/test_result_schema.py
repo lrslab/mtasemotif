@@ -61,6 +61,16 @@ def test_derive_motif_semantics_prefers_rebase_raw_position() -> None:
     assert fields["mod_position_source"] == "rebase_raw"
 
 
+def test_missing_experimental_position_stays_unknown() -> None:
+    fields = derive_motif_semantics(
+        "GATC", "m6A", methylation_raw="2(6)",
+        methylation_source="named_enzyme_fallback",
+        mod_position_source="known_motif_input_unknown",
+    )
+    assert fields["mod_position"] == ""
+    assert fields["mod_position_source"] == "known_motif_input_unknown"
+
+
 def test_derive_motif_semantics_uses_named_dcm_position_fallback() -> None:
     fields = derive_motif_semantics(
         "CCWGG",

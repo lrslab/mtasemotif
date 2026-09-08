@@ -114,7 +114,11 @@ mtase-motif run \
 ```
 
 Use `--db-dir` with every database and run command when using a non-default
-database location. If proteins are already available, skip Prodigal:
+database location. Gene prediction uses translation table 11 by default.
+Use `--genetic-code 4` when the input genome requires table 4; this selection
+is recorded in the run manifest. Choose the code from the input's biological
+annotation, rather than a predicted motif. If proteins are already available,
+skip Prodigal:
 
 ```bash
 mtase-motif run \
@@ -128,7 +132,8 @@ mtase-motif run \
 Supplying a protein FASTA skips gene prediction, but the current interface does
 not accept matching genomic coordinates. Neighborhood evidence is therefore
 unavailable for that mode; prefer the genome-only route when Type I system
-context is important.
+context is important. `--genetic-code` does not reinterpret supplied proteins;
+the manifest records a null genetic code when gene prediction is skipped.
 
 The default `balanced` motif profile is appropriate for routine use. The
 `sensitive` profile admits more remote REBASE family evidence:
@@ -277,6 +282,12 @@ After updating `mtase_motif.__version__` and `CHANGELOG.md`, create a tag such
 as `vX.Y.Z`. The workflow verifies the tag, builds the wheel and source
 distribution, publishes through PyPI Trusted Publishing, and then creates the
 GitHub release using the matching `CHANGELOG.md` section as its release notes.
+
+## Citation
+
+Use [CITATION.cff](CITATION.cff) for the software citation and report the package
+version or source commit used in your analysis. The citation currently uses the
+project's existing collective author, LRSLab.
 
 ## License
 

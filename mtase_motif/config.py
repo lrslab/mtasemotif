@@ -8,6 +8,8 @@ from mtase_motif.util import MtaseMotifError
 
 
 DEFAULT_DB_DIR = Path.home() / ".cache" / "mtase-motif" / "db"
+# Translation tables accepted by the supported Prodigal 2.x CLI.
+PRODIGAL_GENETIC_CODES = frozenset(range(1, 26)) - {7, 8, 17, 18, 19, 20}
 
 
 @dataclass(frozen=True)
@@ -244,6 +246,7 @@ class RunConfig:
     rebase_hint_min_pident: Optional[float] = None
     rebase_hint_min_qcov: Optional[float] = None
     rebase_hint_min_tcov: Optional[float] = None
+    genetic_code: int = 11
 
     def motif_thresholds(self) -> MotifThresholds:
         return resolve_motif_thresholds(
@@ -268,6 +271,11 @@ class RunConfig:
         )
 
     def normalized(self) -> "RunConfig":
+        if type(self.genetic_code) is not int or self.genetic_code not in PRODIGAL_GENETIC_CODES:
+            raise MtaseMotifError(
+                f"Unsupported Prodigal genetic code {self.genetic_code!r}. "
+                "Use a translation table from 1–25, excluding 7, 8 and 17–20."
+            )
         rebase_search_backend = self.rebase_search_backend.strip().lower()
         if rebase_search_backend not in {"auto", "mmseqs", "blastp"}:
             raise MtaseMotifError(
@@ -309,4 +317,5 @@ class RunConfig:
             rebase_hint_min_pident=self.rebase_hint_min_pident,
             rebase_hint_min_qcov=self.rebase_hint_min_qcov,
             rebase_hint_min_tcov=self.rebase_hint_min_tcov,
+            genetic_code=self.genetic_code,
         )

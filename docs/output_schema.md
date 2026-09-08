@@ -105,6 +105,9 @@ conservative `named_enzyme_fallback`. A uniquely linked motif-first input uses
 `known_motif_input`. Position sources include `rebase_raw`,
 `named_enzyme_fallback`, `motif_unique_base`, `methylation_support`,
 `known_motif_input`, and `provided`.
+`known_motif_input_unknown` explicitly records an absent experimental position:
+the position remains blank, without sequence-only raw, named or unique-base
+fallback. This marker does not alter position derivation for sequence-first calls.
 
 In REBASE notation, `2(6)` means position 2 carries m6A and `2(5)` means
 position 2 carries m5C. The raw notation and any source conflicts are retained
@@ -191,6 +194,8 @@ unresolved motif has one row with a blank `candidate_id`.
 | Observed motif | `known_motif_id`, `observed_motif_iupac`, `methylation`, `mod_position`, `source` |
 | Ranked decision | `candidate_id`, `rank`, `link_state`, `link_confidence`, `link_score` |
 | Characterized reference | `reference_id`, `reference_target_id`, `reference_motif_iupac`, `motif_relation`, `motif_mismatches`, `supporting_reference_count` |
+| Reference modification | `reference_methylation`, `reference_mod_position`, `reference_methylation_source`, `reference_mod_position_source`, `reference_metadata_conflict`, `reference_metadata_match_state` |
+| Event comparison | `methylation_compatibility`, `mod_position_compatibility`, `reference_orientation` |
 | Reference alignment | `reference_evalue`, `reference_bits`, `reference_pident_pct`, `reference_qcov_pct`, `reference_tcov_pct` |
 | Type III M evidence | `type_iii_m_reference_id`, `type_iii_m_pident_pct`, `type_iii_m_qcov_pct`, `type_iii_m_tcov_pct` |
 | Type III R neighborhood | `rm_partner_id`, `rm_partner_distance_bp`, `rm_partner_reference_id` |
@@ -201,7 +206,29 @@ unresolved motif has one row with a blank `candidate_id`.
 is one of `exact`, `iupac_compatible`, `observed_contains_reference`,
 `reference_contains_observed`, `one_mismatch`, or
 `contained_one_mismatch`; `motif_mismatches` counts IUPAC-incompatible
-positions. `supporting_reference_count` counts distinct compatible references.
+positions. `supporting_reference_count` counts distinct motif-related reference
+IDs and recognition families passing alignment filters; it is not a count of
+chemically or positionally validated references.
+
+`methylation_compatibility` compares the observed and selected reference classes:
+`compatible`, `conflict`, or `unknown`. Candidate/sequence-first chemical
+conflicts also appear in warnings and prevent high confidence.
+`mod_position_compatibility` is `compatible`, `conflict`, `opposite_strand`,
+`invalid`, or `unknown`. `reference_orientation` is `forward` or
+`reverse_complement` relative to the displayed observation. Positions refer to
+the displayed strand of each motif; reverse-complement recognition matching
+does not equate opposite modified strands. Same-strand containment comparisons
+account for the reference's offset in the observation. Unresolved rows with
+no candidate leave these comparison fields blank.
+
+Reference source conflicts are retained in `reference_metadata_conflict` and
+prevent high confidence even when the conflicting value itself is blank.
+`reference_metadata_match_state` preserves the database mapping state, including
+when only a reverse-complement enzyme record was available and no positional
+metadata could be transferred. Missing fields produce explicit unknown states
+and `reference_methylation_not_compared` or `mod_position_not_compared` warnings.
+These are compatibility checks, not independent experimental validation; copying
+the observed input never counts as predicting its chemistry or position.
 
 `link_score` is a 0–1 ranking heuristic and is not a calibrated probability.
 The protein identity and coverage fields use 0–100 percentages.
@@ -247,6 +274,8 @@ files are stored under `artifacts/<candidate_id>/`.
   `known_motif_rm_window_bp`, and lists the optional
   `details/known_motif_links.tsv` output. It intentionally excludes absolute
   input, database, executable, and output paths.
+  `parameters.genetic_code` records the applied Prodigal translation table
+  (default 11), or JSON `null` when `--proteins` skips gene prediction.
 - `logs/run.jsonl` contains diagnostic events for the local run.
 
 ## Null and compatibility conventions

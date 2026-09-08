@@ -143,7 +143,12 @@ def derive_motif_semantics(
     resolved_position = (
         explicit_position or raw_position or named_fallback_position or inferred_position
     )
-    if explicit_position is not None:
+    if mod_position_source == "known_motif_input_unknown" and explicit_position is None:
+        # A missing experimental position must not become a claimed position
+        # through the sequence-only raw/named/unique-base fallback paths.
+        resolved_position = None
+        resolved_source = mod_position_source
+    elif explicit_position is not None:
         resolved_source = mod_position_source or "provided"
     elif raw_position is not None:
         resolved_source = "rebase_raw"
