@@ -50,6 +50,11 @@ def test_sdist_excludes_local_db_and_run_artifacts(tmp_path: Path) -> None:
         names = tf.getnames()
 
     forbidden_fragments = (
+        "/manuscript/",
+        "/mauscript/",
+        "/output/",
+        "/tmp/",
+        "/temp/",
         "/real_db/",
         "/real_db_sources/",
         "/real_run_realdb",
@@ -65,20 +70,36 @@ def test_sdist_excludes_local_db_and_run_artifacts(tmp_path: Path) -> None:
     assert not forbidden, f"Unexpected local data bundled in sdist: {forbidden[:20]}"
 
 
-def test_sdist_includes_known_motif_docs_and_examples(tmp_path: Path) -> None:
+def test_sdist_includes_public_docs_examples_and_diagram(tmp_path: Path) -> None:
     tgz = _build_sdist(tmp_path)
     with tarfile.open(tgz, "r:gz") as tf:
         names = tf.getnames()
 
     expected_suffixes = (
+        "/CITATION.cff",
         "/docs/known_motif_linking.md",
+        "/docs/figures/README.md",
+        "/docs/figures/mtase_motif_summary.png",
+        "/docs/figures/mtase_motif_summary.svg",
         "/examples/ap1_known_motifs.tsv",
         "/examples/ecoli_known_motifs.tsv",
+        "/tests/test_motif_aware_linking.py",
     )
     missing = [
         suffix for suffix in expected_suffixes if not any(name.endswith(suffix) for name in names)
     ]
-    assert not missing, f"Known-motif release files missing from sdist: {missing}"
+    assert not missing, f"Public documentation or release files missing from sdist: {missing}"
+
+    # PyPI renders the README from package metadata, without a checkout beside
+    # it. Use release-pinned absolute image URLs backed by assets in the sdist.
+    readme = (ROOT / "README.md").read_text()
+    image_urls = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", readme)
+    assert image_urls, "The package README must display the workflow diagram"
+    image_base = f"https://raw.githubusercontent.com/lrslab/mtasemotif/v{__version__}/"
+    for url in image_urls:
+        assert url.startswith(image_base), f"Image URL is not release-pinned: {url}"
+        suffix = "/" + url.removeprefix(image_base)
+        assert any(name.endswith(suffix) for name in names), f"Image missing from sdist: {url}"
 
 
 def test_module_invocation_shows_help() -> None:

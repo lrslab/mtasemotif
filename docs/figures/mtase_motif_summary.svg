@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="183mm" height="132mm" viewBox="0 0 518.740157 374.173228" role="img" aria-labelledby="title desc">
+<title id="title">mtase-motif summary workflow</title>
+<desc id="desc">Three panels show sequence-first MTase discovery and homology-based motif assignment, optional reverse linking from observed motifs to enzymes, and evidence-aware reporting. Protein tracks, motifs and ranked links are schematic, not measured results.</desc>
+<rect x="0" y="0" width="518.740157480315" height="374.1732283464567" rx="0" fill="#FFFFFF" stroke="none" stroke-width="0.55"/>
+<g id="panel-a-sequence-first">
+<text x="8" y="15" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="8" font-weight="bold" text-anchor="start">a</text>
+<text x="20" y="15" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="start">Sequence-first discovery and motif assignment</text>
+<text x="510.740157480315" y="15" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="end">mtase-motif</text>
+<text x="43" y="40" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">Genome / proteome</text>
+<text x="155" y="40" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">Candidate discovery</text>
+<text x="255" y="40" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">MTase candidates</text>
+<text x="356.5" y="40" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">Reference-guided motifs</text>
+<text x="473" y="40" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">Assignment states</text>
+<text x="43" y="53" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">Genome</text>
+<polyline points="9,64 80,64" fill="none" stroke="#CFD5DA" stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="11,60.5 20.75,60.5 24,64.0 20.75,67.5 11,67.5" fill="#D5E5EF" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="27,60.5 39,60.5 43,64.0 39,67.5 27,67.5" fill="#D5E5EF" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="49.5,60.5 60,60.5 60,67.5 49.5,67.5 46,64.0" fill="#D5E5EF" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="63,60.5 74.25,60.5 78,64.0 74.25,67.5 63,67.5" fill="#D5E5EF" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="43,72 43,87" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="43,87 41.796,84.2 44.204,84.2" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49" y="82" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="start">Prodigal</text>
+<rect x="18.5" y="93.35" width="49" height="3.3" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="13.5" y="104.35" width="59" height="3.3" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="21.0" y="115.35" width="44" height="3.3" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<text x="43" y="132" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">Proteins</text>
+<text x="43" y="144" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">or supplied FASTA</text>
+<rect x="104" y="61" width="103" height="35" rx="1.8" fill="#EAF3F9" stroke="#90BBD5" stroke-width="0.6"/>
+<text x="155.5" y="72" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">Domain profiles</text>
+<text x="155.5" y="82" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">HMMER / Pfam</text>
+<text x="155.5" y="91" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">TIGRFAMs (optional)</text>
+<rect x="104" y="112" width="103" height="35" rx="1.8" fill="#EAF3F9" stroke="#90BBD5" stroke-width="0.6"/>
+<text x="155.5" y="123" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">REBASE homology</text>
+<text x="155.5" y="133" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">Whole-proteome search</text>
+<text x="155.5" y="142" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.8" font-weight="normal" text-anchor="middle">MMseqs2 / BLAST+</text>
+<polyline points="78,106 92,106" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="92,78.5 92,129.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="92,78.5 103,78.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="103,78.5 100.0,79.79 100.0,77.21" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="92,129.5 103,129.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="103,129.5 100.0,130.79 100.0,128.21" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="207,78.5 219,78.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="207,129.5 219,129.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="219,78.5 219,129.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="219,106 225,106" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="225,106 222.0,107.29 222.0,104.71" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="229" y="93" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.5" font-weight="normal" text-anchor="start">C1</text>
+<rect x="240" y="88.8" width="38" height="4.4" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="247.6" y="88.8" width="14.44" height="4.4" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<text x="229" y="108" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.5" font-weight="normal" text-anchor="start">C2</text>
+<rect x="240" y="103.8" width="35" height="4.4" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="243.5" y="103.8" width="10.149999999999999" height="4.4" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<rect x="260.3" y="103.8" width="7.7" height="4.4" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<text x="229" y="123" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.5" font-weight="normal" text-anchor="start">C3</text>
+<rect x="240" y="118.8" width="39" height="4.4" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="252.87" y="118.8" width="15.600000000000001" height="4.4" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<text x="255" y="145" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">Locus context</text>
+<polyline points="230,161 281,161" fill="none" stroke="#CFD5DA" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="230,157 241.25,157 245,161.0 241.25,165 230,165" fill="#EAF3F9" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="236.9" y="163.0" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">M</text>
+<polygon points="248,157 259.25,157 263,161.0 259.25,165 248,165" fill="#E8F4F0" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="254.9" y="163.0" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">S</text>
+<polygon points="266,157 277.25,157 281,161.0 277.25,165 266,165" fill="#E4E8EB" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="272.9" y="163.0" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">R</text>
+<text x="255" y="175" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.5" font-weight="normal" text-anchor="middle">where available</text>
+<polyline points="282,106 300,106" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="300,106 297.0,107.29 297.0,104.71" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="356.5" y="61" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">Candidate</text>
+<rect x="307" y="71.5" width="99" height="5" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="316.9" y="71.5" width="26.73" height="5" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<rect x="361.45" y="71.5" width="25.740000000000002" height="5" rx="0.6" fill="#0072B2" stroke="none" stroke-width="0.55"/>
+<rect x="307" y="95.5" width="99" height="5" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="314.92" y="95.5" width="28.709999999999997" height="5" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<rect x="361.45" y="95.5" width="27.720000000000002" height="5" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<polyline points="318,78 318,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="326,78 326,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="334,78 334,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="342,78 342,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="362,78 362,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="370,78 370,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="378,78 378,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="386,78 386,94" fill="none" stroke="#CAD5DB" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="356.5" y="112" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">Motif-labelled REBASE reference</text>
+<rect x="336.0" y="120" width="9.4" height="14" rx="0.4" fill="#F3F5F6" stroke="#CFD5DA" stroke-width="0.45"/>
+<text x="340.7" y="129.2" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">G</text>
+<rect x="346.5" y="120" width="9.4" height="14" rx="0.4" fill="#F3F5F6" stroke="#CFD5DA" stroke-width="0.45"/>
+<text x="351.2" y="129.2" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">A</text>
+<rect x="357.0" y="120" width="9.4" height="14" rx="0.4" fill="#F3F5F6" stroke="#CFD5DA" stroke-width="0.45"/>
+<text x="361.7" y="129.2" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">T</text>
+<rect x="367.5" y="120" width="9.4" height="14" rx="0.4" fill="#F3F5F6" stroke="#CFD5DA" stroke-width="0.45"/>
+<text x="372.2" y="129.2" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">C</text>
+<text x="356.5" y="146" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.8" font-weight="normal" text-anchor="middle">Identity, coverage, E-value</text>
+<text x="356.5" y="158" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">Family / cluster consensus</text>
+<text x="356.5" y="170" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">Type I specificity evidence</text>
+<polyline points="410,106 425,106" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="425,106 422.6,107.032 422.6,104.968" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="425,77 425,141" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="425,77 434,77" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="434,77 431.3,78.161 431.3,75.839" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="435" y="67" width="75" height="20" rx="1.5" fill="#E8F4F0" stroke="#009E73" stroke-width="0.65"/>
+<text x="472.5" y="79.3" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">Linked</text>
+<polyline points="425,109 434,109" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="434,109 431.3,110.161 431.3,107.839" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="435" y="99" width="75" height="20" rx="1.5" fill="#FCF4DC" stroke="#E69F00" stroke-width="0.65"/>
+<text x="472.5" y="111.3" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">Ambiguous</text>
+<polyline points="425,141 434,141" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="434,141 431.3,142.161 431.3,139.839" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="435" y="131" width="75" height="20" rx="1.5" fill="#F1F3F4" stroke="#9DA5AC" stroke-width="0.65"/>
+<text x="472.5" y="143.3" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">Unresolved</text>
+<text x="472.5" y="165" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">Confidence + provenance</text>
+<text x="472.5" y="176" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.5" font-weight="normal" text-anchor="middle">Evidence-aware report (c)</text>
+<text x="8" y="188" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.8" font-weight="normal" text-anchor="start">Motif specificity is transferred from supporting evidence; unsupported assignments remain unresolved.</text>
+</g>
+<g id="panel-b-motif-first">
+<polyline points="8,197 510.740157480315,197" fill="none" stroke="#CFD5DA" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="299,207 299,366" fill="none" stroke="#CFD5DA" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="8" y="212" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="8" font-weight="bold" text-anchor="start">b</text>
+<text x="20" y="212" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="start">Motif-first enzyme linking (optional)</text>
+<text x="41" y="232" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.3" font-weight="bold" text-anchor="middle">Observed motifs</text>
+<text x="145" y="232" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.3" font-weight="bold" text-anchor="middle">Characterized MTases</text>
+<text x="252" y="232" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="bold" text-anchor="middle">Candidates from a</text>
+<rect x="13.0" y="250" width="12.6" height="17" rx="0.4" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.45"/>
+<text x="19.3" y="260.7" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">G</text>
+<rect x="26.7" y="250" width="12.6" height="17" rx="0.4" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.45"/>
+<text x="33.0" y="260.7" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">A</text>
+<rect x="40.4" y="250" width="12.6" height="17" rx="0.4" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.45"/>
+<text x="46.699999999999996" y="260.7" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">T</text>
+<rect x="54.099999999999994" y="250" width="12.6" height="17" rx="0.4" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.45"/>
+<text x="60.39999999999999" y="260.7" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="middle">C</text>
+<text x="41" y="281" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">Modification metadata</text>
+<text x="41" y="290" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">when known</text>
+<polyline points="71,258.5 93,258.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="93,258.5 90.0,259.79 90.0,257.21" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="96" y="242" width="98" height="53" rx="1.8" fill="#F6F8F9" stroke="#CFD5DA" stroke-width="0.6"/>
+<text x="145" y="254" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.2" font-weight="bold" text-anchor="middle">Motif-matched</text>
+<text x="145" y="264" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">REBASE proteins</text>
+<rect x="112" y="275.1" width="66" height="3.8" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="121.9" y="275.1" width="22.44" height="3.8" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<rect x="151.6" y="275.1" width="9.9" height="3.8" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<rect x="116" y="285.1" width="62" height="3.8" rx="0.6" fill="#E4E8EB" stroke="none" stroke-width="0.55"/>
+<rect x="122.2" y="285.1" width="18.599999999999998" height="3.8" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<rect x="155.06" y="285.1" width="12.4" height="3.8" rx="0.6" fill="#009E73" stroke="none" stroke-width="0.55"/>
+<polyline points="194,268.5 204,268.5" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="204,268.5 232,250" fill="none" stroke="#0072B2" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="232,250 230.50676325869145,252.27505363330323 229.32156013800207,250.48123269388145" fill="#0072B2" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="234" y="243" width="50" height="14" rx="1.1" fill="#EAF3F9" stroke="#0072B2" stroke-width="0.7"/>
+<text x="259" y="252.1" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="bold" text-anchor="middle">Rank 1</text>
+<polyline points="204,268.5 232,270" fill="none" stroke="#A2ABB2" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="232,270 229.4460728438503,270.9397239387613 229.56108649479927,268.79280245438065" fill="#A2ABB2" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="234" y="263" width="50" height="14" rx="1.1" fill="#FFFFFF" stroke="#CFD5DA" stroke-width="0.5"/>
+<text x="259" y="272.1" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">Rank 2</text>
+<polyline points="204,268.5 232,290" fill="none" stroke="#A2ABB2" stroke-width="0.55" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="232,290 229.36242145391643,289.33007133720093 230.67182747666,287.62479837734884" fill="#A2ABB2" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="234" y="283" width="50" height="14" rx="1.1" fill="#FFFFFF" stroke="#CFD5DA" stroke-width="0.5"/>
+<text x="259" y="292.1" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">Rank 3</text>
+<text x="149" y="308" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">Motif agreement + protein homology + metadata checks</text>
+<polyline points="12,326 70,326" fill="none" stroke="#CFD5DA" stroke-width="0.6" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="13,321 33,321 37,326.0 33,331 13,331" fill="#EAF3F9" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="24.4" y="328.0" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">M</text>
+<polygon points="42,321 65,321 69,326.0 65,331 42,331" fill="#E8F4F0" stroke="#555C63" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="54.9" y="328.0" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.6" font-weight="normal" text-anchor="middle">R</text>
+<text x="78" y="328" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="start">Type III M-R context (where available)</text>
+<rect x="10" y="342" width="278" height="23" rx="1.5" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.6"/>
+<text x="149" y="351.5" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="bold" text-anchor="middle">Only unique, high-confidence links update the primary call.</text>
+<text x="149" y="360.5" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.8" font-weight="normal" text-anchor="middle">Other links remain candidate-level evidence.</text>
+</g>
+<g id="panel-c-reporting">
+<text x="309" y="212" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="8" font-weight="bold" text-anchor="start">c</text>
+<text x="321" y="212" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="7" font-weight="bold" text-anchor="start">Evidence-aware reporting</text>
+<rect x="311" y="234" width="198" height="33" rx="1.5" fill="#F8EDF4" stroke="#D9B1C8" stroke-width="0.6"/>
+<text x="410" y="246" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.4" font-weight="bold" text-anchor="middle">Optional methylation evidence</text>
+<text x="410" y="257" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.8" font-weight="normal" text-anchor="middle">Support / contradiction adjusts confidence</text>
+<polyline points="410,268 410,281" fill="none" stroke="#555C63" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="410,281 408.796,278.2 411.204,278.2" fill="#555C63" stroke="none" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="311" y="284" width="198" height="45" rx="1.5" fill="#FFFFFF" stroke="#555C63" stroke-width="0.65"/>
+<text x="410" y="295" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.5" font-weight="bold" text-anchor="middle">Main report: one row per candidate</text>
+<polyline points="318,300 502,300" fill="none" stroke="#CFD5DA" stroke-width="0.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="410" y="310" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">Motif, modification and assignment state</text>
+<text x="410" y="320" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="normal" text-anchor="middle">Confidence, reference and provenance</text>
+<text x="410" y="339" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.0" font-weight="normal" text-anchor="middle">Detailed evidence + reproducibility record</text>
+<rect x="311" y="347" width="198" height="20" rx="1.2" fill="#F6F8F9" stroke="#A2ABB2" stroke-width="0.55" stroke-dasharray="2.1 1.6"/>
+<text x="410" y="355" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="6.1" font-weight="bold" text-anchor="middle">Optional FIMO scan</text>
+<text x="410" y="363.5" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="5.7" font-weight="normal" text-anchor="middle">Motif sites, density and quality control</text>
+</g>
+</svg>

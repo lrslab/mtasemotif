@@ -41,6 +41,12 @@ index is missing. To use a larger REBASE protein collection, download the
 desired `*_Protein.txt` files separately and import their directory with
 `--source` as described below.
 
+When upgrading a 0.3.x cache to 0.4.0, re-fetch REBASE and rebuild the indexes
+to populate the characterized-reference chemistry, modified-position and
+provenance fields. Existing expanded maps remain readable, but absent metadata
+stays unknown. Re-fetch Pfam as well to add `PF07669`; upgrading the Python
+package alone does not update either cached dataset.
+
 ## Offline Or Local Mirror Setup
 
 Use `--source` when you already have local copies of the database payloads:
@@ -86,7 +92,29 @@ containing one of:
 mtase-motif db fetch tigrfams --source /path/to/TIGRFAMs_15.0_HMM.LIB.gz
 ```
 
-The default Pfam subset already includes Type I context models:
+The default Pfam subset includes `PF07669` (Eco57I restriction-modification
+methylase) alongside the existing DNA MTase catalytic models. A qualifying
+Eco57I domain can admit a candidate using the same domain e-value threshold;
+the domain alone does not assign a motif, modification class or complete RM
+system.
+
+Here, "Eco57I detection" means an HMMER protein-domain match to the Pfam
+`PF07669` family, using the existing independent domain e-value cutoff of
+`1e-5`. The family name does not establish that the candidate is the
+experimentally characterized Eco57I enzyme or recognizes `CTGAAG`. For an
+isolated `PF07669` hit, the candidate's `methylation_hint` remains `unknown`;
+motif and modification assignments require additional evidence. See the
+[NCBI family description](https://www.ncbi.nlm.nih.gov/Structure/cdd/pfam07669).
+
+To add this model to a database fetched with an older release, fetch the Pfam
+subset again before rebuilding indexes:
+
+```bash
+mtase-motif db fetch pfam
+mtase-motif db index
+```
+
+The subset also includes Type I context models:
 
 - `PF02384` Type I/IC N-6 MTase core evidence
 - `PF12161` HsdM support evidence

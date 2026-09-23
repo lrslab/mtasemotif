@@ -304,6 +304,7 @@ def infer_motifs(
     methylation_support_tsv: Optional[Path] = None,
     methylation_rescue_unresolved: bool = False,
     known_motifs_tsv: Optional[Path] = None,
+    known_motif_policy: str = "evidence-weighted",
     known_motif_links_out: Optional[Path] = None,
     characterized_search_tsv: Optional[Path] = None,
     characterized_proteins_faa: Optional[Path] = None,
@@ -433,6 +434,7 @@ def infer_motifs(
         assert characterized_search_tsv is not None
         assert characterized_proteins_faa is not None
         known_link_rows = reverse_link_known_motifs(
+            policy=known_motif_policy,
             known_motifs_tsv=known_motifs_tsv,
             candidates_tsv=candidates_tsv,
             calls_by_id=results_by_id,
@@ -468,7 +470,13 @@ def infer_motifs(
             support_provided=methylation_support_provided,
         )
         finalize_call_row(row)
-        apply_architecture_agreement(row, candidate_rows.get(row.get("candidate_id", ""), {}))
+        apply_architecture_agreement(
+            row, candidate_rows.get(row.get("candidate_id", ""), {}),
+            adjust_confidence=not (
+                known_motif_policy == "motif-aware"
+                and row.get("method") == "known_motif_reverse_link"
+            ),
+        )
     write_call_rows(out_calls, results)
     if assignment_out is not None:
         write_assignment_rows(assignment_out, results)
@@ -1405,7 +1413,9 @@ def apply_methylation_support(
         _append_degraded_feature(row, "methylation_support_contradiction")
 
 
-def apply_architecture_agreement(row: dict[str, str], candidate_row: dict[str, str]) -> None:
+def apply_architecture_agreement(
+    row: dict[str, str], candidate_row: dict[str, str], *, adjust_confidence: bool = True,
+) -> None:
     agreement, score = motif_architecture_agreement(
         candidate_field(candidate_row, "candidate_type_hint"),
         row.get("motif_class", ""),
@@ -1416,6 +1426,11 @@ def apply_architecture_agreement(row: dict[str, str], candidate_row: dict[str, s
     row["architecture_confidence_update"] = ""
 
     if agreement != "inconsistent":
+        return
+
+    if not adjust_confidence:
+        row["architecture_confidence_update"] = "annotation_only"
+        _append_degraded_feature(row, "motif_architecture_inconsistent")
         return
 
     confidence = row.get("confidence", "")

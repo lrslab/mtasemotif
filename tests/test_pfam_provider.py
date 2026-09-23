@@ -36,6 +36,9 @@ def test_pfam_provider_fetch_remote_subset(monkeypatch, tmp_path: Path) -> None:
         "PF02384": _gzip_text(
             "HMMER3/f [3.3.2 | Nov 2020]\nNAME  N6_Mtase\nACC   PF02384.9\n//\n"
         ),
+        "PF07669": _gzip_text(
+            "HMMER3/f [3.3.2 | Nov 2020]\nNAME  Eco57I\nACC   PF07669.18\n//\n"
+        ),
         "PF12161": _gzip_text(
             "HMMER3/f [3.3.2 | Nov 2020]\nNAME  HsdM_N\nACC   PF12161.2\n//\n"
         ),
@@ -67,11 +70,14 @@ def test_pfam_provider_fetch_remote_subset(monkeypatch, tmp_path: Path) -> None:
     assert "PF01555.25" in text
     assert "PF00145.18" in text
     assert "PF02384.9" in text
+    assert "PF07669.18" in text
     assert "PF12161.2" in text
     assert "PF01420.23" in text
     assert "PF04313.17" in text
-    assert pm.version == "PF01555.25,PF00145.18,PF02384.9,PF12161.2,PF01420.23,PF04313.17"
-    assert len(pm.urls) == 6
+    assert pm.version == (
+        "PF01555.25,PF00145.18,PF02384.9,PF07669.18,PF12161.2,PF01420.23,PF04313.17"
+    )
+    assert len(pm.urls) == 7
     assert pm.notes is not None and "InterPro API" in pm.notes
 
 

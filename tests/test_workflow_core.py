@@ -425,8 +425,10 @@ def test_locus_group_id_groups_shared_neighbors_stably() -> None:
     assert locus_group_id_for("cand1", coord, neighborhood) == "ctg1:ctg1_10+ctg1_11+ctg1_12"
 
 
+@pytest.mark.parametrize("hmm_evalue", ["1e-50", "1.1e-6"])
 def test_build_candidates_merges_pfam_and_rebase_provenance(
     tmp_path: Path,
+    hmm_evalue: str,
 ) -> None:
     pfam_domtbl = tmp_path / "pfam.domtblout"
     tigr_domtbl = tmp_path / "tigr.domtblout"
@@ -435,7 +437,7 @@ def test_build_candidates_merges_pfam_and_rebase_provenance(
     out_tsv = tmp_path / "mtase_candidates.tsv"
 
     pfam_domtbl.write_text(
-        "N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 1e-50 1e-50 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
+        f"N6_N4_Mtase PF01555.25 100 ctg1_9 - 300 1e-30 200.0 0.0 1 1 {hmm_evalue} {hmm_evalue} 200.0 0.0 1 100 1 100 1 100 0.99 DNA methylase\n"
     )
     tigr_domtbl.write_text("")
     gff.write_text(
@@ -460,6 +462,7 @@ def test_build_candidates_merges_pfam_and_rebase_provenance(
     assert row["source_combo"] == "pfam+rebase"
     assert row["best_rebase_hit"] == "M.AatII"
     assert row["domains"].startswith("pfam:PF01555")
+    assert float(row["candidate_evidence_score"]) == 1.0
 
 
 def test_build_candidates_keeps_protein_hits_without_gff_coords(tmp_path: Path) -> None:
@@ -699,6 +702,7 @@ def test_build_candidates_uses_versioned_pf02384_as_type_i_core_evidence(
     [
         ("N6_N4_Mtase", "PF01555.99", "m6A/m4C"),
         ("DNA_methylase", "PF00145.99", "m5C"),
+        ("Eco57I", "PF07669.18", "unknown"),
     ],
 )
 def test_build_candidates_normalizes_versioned_pfam_candidate_accessions(
@@ -718,6 +722,25 @@ def test_build_candidates_normalizes_versioned_pfam_candidate_accessions(
 
     assert len(rows) == 1
     assert rows[0]["methylation_hint"] == expected_methylation
+
+
+@pytest.mark.parametrize(("i_evalue", "expected_count"), [("1e-10", 1), ("1e-3", 0)])
+def test_eco57i_candidate_uses_existing_domain_threshold(
+    tmp_path: Path, i_evalue: str, expected_count: int,
+) -> None:
+    rows = _build_candidate_rows(
+        tmp_path,
+        pfam_text=(
+            "Eco57I PF07669.18 170 ctg1_9 - 1379 1e-18 52.1 0.0 1 1 "
+            f"{i_evalue} {i_evalue} 29.6 0.0 2 87 681 868 680 884 0.76 "
+            "Eco57I restriction-modification methylase\n"
+        ),
+    )
+    assert len(rows) == expected_count
+    if rows:
+        assert rows[0]["candidate_sources"] == "pfam"
+        assert rows[0]["candidate_type_hint"] == "type_II_or_orphan_like"
+        assert rows[0]["methylation_hint"] == "unknown"
 
 
 def test_build_candidates_pf02384_plus_pf12161_is_type_i_like(tmp_path: Path) -> None:

@@ -735,6 +735,7 @@ def run_pipeline(
         methylation_support_tsv=ctx.cfg.methylation_support_tsv,
         methylation_rescue_unresolved=ctx.cfg.methylation_rescue_unresolved,
         known_motifs_tsv=ctx.cfg.known_motifs_tsv,
+        known_motif_policy=ctx.cfg.known_motif_policy,
         known_motif_links_out=ctx.known_motif_links_tsv,
         characterized_search_tsv=(
             ctx.known_characterized_search_tsv
@@ -902,6 +903,7 @@ def write_run_manifest(ctx: RunContext, *, jobs: int) -> None:
                 "motif_thresholds": asdict(ctx.cfg.motif_thresholds()),
                 "methylation_rescue_unresolved": ctx.cfg.methylation_rescue_unresolved,
                 "known_motif_reverse_linking": ctx.cfg.known_motifs_tsv is not None,
+                "known_motif_policy": ctx.cfg.known_motif_policy,
                 "known_motif_rm_window_bp": 5_000,
             },
             "tools": tools,

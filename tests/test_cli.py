@@ -415,7 +415,8 @@ def test_run_help_documents_known_motif_input_contract() -> None:
     assert "motif_id" in result.output
 
 
-def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("policy", ["evidence-weighted", "motif-aware"])
+def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch, policy) -> None:
     genome = tmp_path / "genome.fa"
     genome.write_text(">contig\nACGT\n")
     db_dir = tmp_path / "db"
@@ -446,12 +447,21 @@ def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch) -> No
             str(tmp_path / "out"),
             "--rebase-search-backend",
             "blastp",
+            "--known-motif-policy",
+            policy,
             "--dry-run",
         ],
     )
 
     assert result.exit_code == 0, result.output
     assert captured["cfg"].rebase_search_backend == "blastp"
+    assert captured["cfg"].known_motif_policy == policy
+
+
+def test_run_config_rejects_unknown_known_motif_policy(tmp_path: Path) -> None:
+    with pytest.raises(MtaseMotifError, match="known-motif policy"):
+        RunConfig(tmp_path / "genome.fa", tmp_path / "db", tmp_path / "out",
+                  known_motif_policy="unsupported").normalized()
 
 
 @pytest.mark.parametrize("genetic_code,provided_proteins", [(11, False), (4, False), (4, True)])

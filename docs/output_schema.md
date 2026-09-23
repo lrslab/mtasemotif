@@ -84,10 +84,15 @@ experimental counts, locus counts, and alternate assignments.
 | `motif_iupac` | Selected recognition motif in normalized IUPAC notation |
 | `motif_class` | `palindromic`, `non_palindromic`, `bipartite`, or blank |
 
-`motif_iupac` stays blank for ambiguous hint-only and unresolved candidates.
+`motif_iupac` stays blank for ambiguous candidates with only hint or
+related-candidate evidence, and for unresolved candidates.
 Possible motifs and alternate routes remain in
 `details/motif_assignments.tsv`, preventing weak evidence from being presented
 as a primary result.
+
+`linked` means that a primary motif was selected; its confidence can still be
+low, medium or high. This candidate-level `assignment_state` is distinct from
+the observed-motif-level `link_state` in `details/known_motif_links.tsv`.
 
 ### Methylation call and provenance
 
@@ -189,10 +194,13 @@ Generated only when `--known-motifs` is supplied. Each observed motif has at
 least one row. Successful searches can have several rows ranked by `rank`; an
 unresolved motif has one row with a blank `candidate_id`.
 
+This detail table contains 39 columns in 0.4.0, up from 29 in 0.3.0. Read fields
+by header name. The main table retains its 25-column v2 schema.
+
 | Column group | Columns |
 | --- | --- |
 | Observed motif | `known_motif_id`, `observed_motif_iupac`, `methylation`, `mod_position`, `source` |
-| Ranked decision | `candidate_id`, `rank`, `link_state`, `link_confidence`, `link_score` |
+| Ranked decision | `candidate_id`, `rank`, `link_state`, `link_confidence`, `link_score`, `link_policy` |
 | Characterized reference | `reference_id`, `reference_target_id`, `reference_motif_iupac`, `motif_relation`, `motif_mismatches`, `supporting_reference_count` |
 | Reference modification | `reference_methylation`, `reference_mod_position`, `reference_methylation_source`, `reference_mod_position_source`, `reference_metadata_conflict`, `reference_metadata_match_state` |
 | Event comparison | `methylation_compatibility`, `mod_position_compatibility`, `reference_orientation` |
@@ -212,7 +220,9 @@ chemically or positionally validated references.
 
 `methylation_compatibility` compares the observed and selected reference classes:
 `compatible`, `conflict`, or `unknown`. Candidate/sequence-first chemical
-conflicts also appear in warnings and prevent high confidence.
+conflicts also appear in warnings and prevent high confidence under the default
+`evidence-weighted` policy. The `motif-aware` policy gates on explicit reference
+metadata; inferred candidate hints do not override the selected reference.
 `mod_position_compatibility` is `compatible`, `conflict`, `opposite_strand`,
 `invalid`, or `unknown`. `reference_orientation` is `forward` or
 `reverse_complement` relative to the displayed observation. Positions refer to
@@ -230,7 +240,14 @@ and `reference_methylation_not_compared` or `mod_position_not_compared` warnings
 These are compatibility checks, not independent experimental validation; copying
 the observed input never counts as predicting its chemistry or position.
 
-`link_score` is a 0–1 ranking heuristic and is not a calibrated probability.
+`link_policy` is `evidence-weighted` (default) or `motif-aware`.
+For `evidence-weighted`, `link_score` is a 0–1 ranking heuristic and is not a
+calibrated probability. For `motif-aware`, it is blank: complete motif matches
+are ranked by bitscore, lower e-value, query coverage, target coverage and
+identity, with exact ties retained. `linked/high` identifies a unique qualifying
+winner under those rules, not a calibrated probability. Type III context and
+candidate architecture are annotations for that decision. See the
+[policy guide](known_motif_linking.md#choosing-a-policy) for eligibility thresholds.
 The protein identity and coverage fields use 0–100 percentages.
 `rm_partner_distance_bp` is the intergenic distance to the independently
 detected Type III R candidate; it is blank when coordinates or a qualifying
@@ -245,8 +262,17 @@ choose.
 
 `linked/high` means a unique high-confidence enzyme attribution. `candidate`
 is evidence worth following up but is not treated as a definitive enzyme.
-`ambiguous` means the leading candidates are too close to choose. In
-particular, one-position motif differences are capped at medium confidence.
+`ambiguous` means near-tied weighted scores in the default policy or an exact
+numerical tie between candidates in motif-aware mode. One-position motif
+differences are capped at medium confidence in the default policy and excluded
+by motif-aware mode.
+
+`link_confidence` records the linking-stage evidence. Optional methylation
+support is applied later under both policies and can change the final
+`motif_confidence_level` without rewriting the link table. Its counts and
+confidence update are reported in `details/methylation_support.tsv`. The default
+policy also permits an architecture disagreement to lower final confidence;
+an accepted motif-aware primary link records that disagreement as annotation.
 
 ### `details/motif_loci.tsv`
 
@@ -271,7 +297,7 @@ files are stored under `artifacts/<candidate_id>/`.
   versions, relative public output paths, summary counts, and database-source
   contribution counts. When `--known-motifs` is used, the manifest also
   records the known-motif input, enables `known_motif_reverse_linking`, records
-  `known_motif_rm_window_bp`, and lists the optional
+  `known_motif_rm_window_bp` and `known_motif_policy`, and lists the optional
   `details/known_motif_links.tsv` output. It intentionally excludes absolute
   input, database, executable, and output paths.
   `parameters.genetic_code` records the applied Prodigal translation table

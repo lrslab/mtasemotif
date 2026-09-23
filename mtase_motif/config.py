@@ -226,6 +226,7 @@ class RunConfig:
     keep_work: bool = False
     methylation_support_tsv: Optional[Path] = None
     known_motifs_tsv: Optional[Path] = None
+    known_motif_policy: str = "evidence-weighted"
     methylation_rescue_unresolved: bool = False
     rebase_search_backend: str = "auto"
     motif_sensitivity: str = "balanced"
@@ -271,6 +272,11 @@ class RunConfig:
         )
 
     def normalized(self) -> "RunConfig":
+        known_motif_policy = self.known_motif_policy.strip().lower()
+        if known_motif_policy not in {"evidence-weighted", "motif-aware"}:
+            raise MtaseMotifError(
+                "Unknown known-motif policy. Choose evidence-weighted or motif-aware."
+            )
         if type(self.genetic_code) is not int or self.genetic_code not in PRODIGAL_GENETIC_CODES:
             raise MtaseMotifError(
                 f"Unsupported Prodigal genetic code {self.genetic_code!r}. "
@@ -298,6 +304,7 @@ class RunConfig:
             if self.known_motifs_tsv
             else None,
             methylation_rescue_unresolved=bool(self.methylation_rescue_unresolved),
+            known_motif_policy=known_motif_policy,
             rebase_search_backend=rebase_search_backend,
             motif_sensitivity=self.motif_sensitivity.strip().lower(),
             motif_max_evalue=self.motif_max_evalue,

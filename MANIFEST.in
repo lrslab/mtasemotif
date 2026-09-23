@@ -2,6 +2,7 @@ include CHANGELOG.md
 include CITATION.cff
 include LICENSE
 recursive-include docs *.md
+recursive-include docs/figures *.png *.svg
 recursive-include examples *.tsv
 
 prune .pytest_cache
@@ -12,6 +13,11 @@ prune benchmarks
 prune build
 prune db
 prune dist
+prune manuscript
+prune mauscript
+prune output
+prune tmp
+prune temp
 prune real_db
 prune real_db_sources
 prune results

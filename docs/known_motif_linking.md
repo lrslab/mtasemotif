@@ -94,7 +94,37 @@ Using `--proteins` still skips gene prediction, but it also removes the genome
 coordinates needed for R-M neighborhood evidence. Prefer genome-only input
 when a Type III system is plausible.
 
-## Evidence path
+## Choosing a policy
+
+`--known-motif-policy evidence-weighted` is the existing default. The simpler
+`--known-motif-policy motif-aware` policy uses these fixed rules:
+
+- The complete motif string must match in the forward or reverse-complement
+  orientation. Unequal IUPAC strings, substring matches and one-position
+  differences do not qualify. References whose motif consists entirely of `N`
+  are excluded.
+- Alignments require e-value ≤1e-5, identity ≥30%, and both query and reference
+  coverage ≥50%. These gates are fixed for this policy; `--motif-sensitivity`
+  and the sequence-first threshold overrides do not change them.
+- Explicit reference chemistry, position, strand and source conflicts exclude
+  the reference. Missing metadata remains unknown and is reported as such.
+- Rank by bitscore, then lower e-value, query coverage, reference coverage and
+  identity. Exact numerical ties between candidate proteins remain ambiguous.
+  Multiple reference aliases for the same protein candidate do not create a tie.
+- Candidate discovery scores, Type III M/R evidence and inferred architecture
+  do not change this decision. Context remains visible as annotation. The
+  expanded reference resources are still used to produce those annotations.
+
+`link_policy` records the selected policy. In `motif-aware` output, `link_score`
+is blank because there is no composite score. `linked/high` means a unique
+qualifying winner under the stated rules; it is not a calibrated probability
+or a claim of experimentally verified function. Reconciliation with the
+sequence-first result still preserves alternatives and unknown input positions.
+
+This mode implements the transparent motif-aware best-hit decision rule. It
+does not by itself establish an improvement over that baseline.
+
+## Evidence path for the default policy
 
 For every observed motif, mtase-motif:
 
@@ -146,7 +176,8 @@ with no qualifying candidate has one `unresolved` row with a blank
 
 - `linked`: the rank-1 candidate has unique high-confidence support.
 - `candidate`: the rank-1 evidence is worth follow-up but is not definitive.
-- `ambiguous`: the top two candidates are too close to choose.
+- `ambiguous`: the default policy's top candidates are too close, or the
+  motif-aware policy has an exact numerical tie between candidates.
 - `alternative`: a lower-ranked candidate retained for audit.
 - `unresolved`: no qualifying candidate was found.
 
@@ -156,10 +187,20 @@ separate: for example, an `alternative` row can have strong individual
 homology even though the motif-level choice remains ambiguous.
 
 Only a unique `linked/high` result can become the primary assignment in
-`results.tsv`. If it conflicts with the previous sequence-first call, the old
-call is retained as an alternate and a warning is emitted. `candidate` and
+`results.tsv`. If its motif has no recognized relationship to the previous
+sequence-first motif, that previous call is retained as an alternate when the
+alternate slot is empty, and a warning is emitted. `candidate` and
 `ambiguous` results remain hints and never overwrite the primary assignment.
 Distinct known events for the same candidate remain separate in the link table;
 the candidate's single primary row is not silently overwritten by a later
 event with different chemistry or position.
+
+The link table records the decision before optional methylation-support
+scoring. With `--methylation-support`, support or contradiction can change the
+final candidate confidence under either policy without rewriting
+`link_confidence`. Consult `results.tsv` and `details/methylation_support.tsv`
+for that final confidence and its update. Architecture disagreement can also
+lower final confidence under the default policy; for an accepted motif-aware
+primary link it remains an annotation. The main table's `assignment_state`
+describes the selected candidate call and is separate from `link_state` here.
 See [Output Schema](output_schema.md) for every output column and null rule.

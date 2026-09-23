@@ -79,6 +79,11 @@ class RebaseSearchBackend(str, Enum):
     blastp = "blastp"
 
 
+class KnownMotifPolicy(str, Enum):
+    evidence_weighted = "evidence-weighted"
+    motif_aware = "motif-aware"
+
+
 def validate_runtime_dependencies(cfg: RunConfig, *, dry_run: bool) -> None:
     if cfg.methylation_rescue_unresolved and cfg.methylation_support_tsv is None:
         raise MtaseMotifError("--methylation-rescue-unresolved requires --methylation-support")
@@ -746,6 +751,15 @@ def run(
             "REBASE and R-M neighborhood evidence."
         ),
     ),
+    known_motif_policy: KnownMotifPolicy = typer.Option(
+        KnownMotifPolicy.evidence_weighted,
+        "--known-motif-policy",
+        help=(
+            "With --known-motifs: evidence-weighted retains the original scoring; "
+            "motif-aware selects complete motif matches by sequence alignment, "
+            "with Type III context reported as annotation only."
+        ),
+    ),
     keep_work: bool = typer.Option(
         False,
         "--keep-work",
@@ -915,6 +929,7 @@ def run(
         keep_work=keep_work,
         methylation_support_tsv=methylation_support,
         known_motifs_tsv=known_motifs,
+        known_motif_policy=known_motif_policy.value,
         methylation_rescue_unresolved=methylation_rescue_unresolved,
         rebase_search_backend=rebase_search_backend.value,
         motif_sensitivity=motif_sensitivity.value,

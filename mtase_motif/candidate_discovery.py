@@ -16,9 +16,12 @@ from mtase_motif.util import MtaseMotifError
 
 C5_MTASE_PFAMS = {"PF00145"}
 N4_N6_MTASE_PFAMS = {"PF01555"}
+ECO57I_MTASE_PFAMS = {"PF07669"}
 TYPE_I_M_CORE_PFAMS = {"PF02384"}
 TYPE_I_M_SUPPORT_PFAMS = {"PF12161"}
-MTASE_CANDIDATE_PFAMS = C5_MTASE_PFAMS | N4_N6_MTASE_PFAMS | TYPE_I_M_CORE_PFAMS
+MTASE_CANDIDATE_PFAMS = (
+    C5_MTASE_PFAMS | N4_N6_MTASE_PFAMS | ECO57I_MTASE_PFAMS | TYPE_I_M_CORE_PFAMS
+)
 TYPE_I_M_TIGRFAMS = {"TIGR00497"}
 TYPE_I_S_PFAMS = {"PF01420"}
 TYPE_I_R_PFAMS = {"PF04313"}
@@ -221,8 +224,10 @@ def build_candidates(
         type_hint = classify_type_hint(best=best, flags=flags, neighborhood=neighborhood)
         sources = domain_sources_for_hits(hits_sorted)
         rebase_hit = rebase_candidate_hits.get(query_id)
+        evidence_score = confidence_from_evalue(best.i_evalue)
         if rebase_hit is not None:
             sources.add("rebase")
+            evidence_score = max(evidence_score, confidence_from_rebase_candidate(rebase_hit))
         rows.append(
             {
                 "candidate_id": query_id,
@@ -245,7 +250,7 @@ def build_candidates(
                     coordinates_available=candidate_coord is not None,
                 ),
                 "locus_group_id": locus_group_id_for(query_id, candidate_coord, neighborhood),
-                "candidate_evidence_score": f"{confidence_from_evalue(best.i_evalue):.3f}",
+                "candidate_evidence_score": f"{evidence_score:.3f}",
                 "rationale": (
                     f"{best.source}_hit {best.model_acc}({best.model_name}) "
                     f"i_evalue={best.i_evalue:g}"

@@ -27,7 +27,21 @@ _db_test_*/
 _rebase_src_*/
 
 # Local pipeline runs and temporary work directories
+manuscript/
+mauscript/
+output/
+outputs/
+tmp/
+temp/
 .tmp_db*/
 .tmp_run*/
 real_run_realdb*/
 benchmarks/known_motif_panel/runs/
+
+# Local editor files, logs, and temporary artifacts
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~

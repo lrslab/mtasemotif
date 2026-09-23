@@ -1,19 +1,66 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-09-21
 
+Version 0.4.0 expands MTase discovery, adds an optional motif-aware linking
+policy and makes motif-first chemical and positional evidence more explicit.
+The default remains `evidence-weighted`, and the main `results.tsv` retains
+the 25-column `mtase-motif-results-v2` schema.
+
+### Candidate discovery and gene prediction
+
+- Added the Eco57I methylase profile (`PF07669`) to Pfam candidate discovery,
+  retaining the existing independent domain e-value cutoff of `1e-5`. A family
+  hit admits a candidate; it does not by itself assign the Eco57I recognition
+  motif, modification class or a complete restriction-modification system.
+- Kept stronger REBASE discovery support when a candidate also has a weaker
+  HMM hit. The discovery score remains a heuristic, not a calibrated probability,
+  and is not used to rank links in the motif-aware policy.
 - Added `run --genetic-code` for explicit Prodigal translation-table selection,
-  retaining table 11 by default and recording the applied code in the manifest.
+  retaining table 11 by default. The manifest records the applied table, or
+  `null` when supplied proteins skip gene prediction.
+
+### Known-motif linking and reference metadata
+
+- Added `--known-motif-policy motif-aware`: complete motif-string matches in
+  either orientation, fixed alignment gates (e-value <=1e-5, identity >=30%,
+  query and reference coverage >=50%), explicit reference metadata checks and
+  numerical best-hit ranking. Exact ties between candidates remain ambiguous.
+  Type III context and candidate architecture remain annotations. Under this
+  policy, `linked/high` denotes a unique qualifying winner, not a calibrated
+  probability; `link_score` is blank.
 - Prevented high-confidence motif-first links from explicit chemical,
-  modified-position or reference-source conflicts; added auditable reference
-  modification, provenance, compatibility and orientation fields.
+  modified-position or reference-source conflicts. Missing metadata stays
+  unknown and does not count as confirmation.
 - Preserved reverse-complement input rows as distinct source events. Only
   identical oriented motif, chemistry, position and source records collapse.
   Supplied positions must be chemically compatible with their displayed base.
 - Preserved absent experimental positions as unknown through reconciliation
   and output derivation; sequence-first position inference remains available.
-- Added regression checks for source conflicts, reference aliases, containment
-  offsets, opposite modified strands and missing metadata.
+  Distinct events linked to the same candidate remain in the detail table,
+  with a warning instead of silently replacing the first primary event.
+- Retained chemistry, modified positions, provenance and source conflicts in
+  characterized REBASE maps. Avoided transferring this metadata between
+  different motifs or orientations merely because the enzyme name matches.
+
+### Outputs, packaging and upgrade notes
+
+- Added policy, reference chemistry, position, provenance, compatibility and
+  orientation columns to `details/known_motif_links.tsv`, and recorded the
+  selected policy in `run_manifest.json`. Consumers of the detail table should
+  use column names; the main 25-column table is unchanged.
+- Existing databases need a fresh `mtase-motif db fetch pfam` to include
+  `PF07669`, and `mtase-motif db fetch rebase` to populate the new reference
+  metadata, followed by `mtase-motif db index`. Legacy REBASE maps remain
+  readable, with absent metadata treated as unknown.
+- Added `CITATION.cff` and regression coverage for both linking policies,
+  source conflicts, reference aliases, containment offsets, opposite modified
+  strands, missing metadata, Eco57I discovery and genetic-code selection.
+- Added the three-panel workflow diagram to the README and bundled its PNG,
+  SVG and panel guide in the source distribution. Aligned the documentation
+  with candidate discovery, linking-policy rules and final confidence updates.
+- Excluded manuscript, output and temporary directories from release inputs
+  and linting, and limited default test collection to the package's `tests/`.
 
 ## 0.3.0 - 2026-08-09
 

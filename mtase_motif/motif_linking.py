@@ -41,6 +41,7 @@ KNOWN_MOTIF_LINK_COLS = [
     "link_state",
     "link_confidence",
     "link_score",
+    "link_policy",
     "reference_id",
     "reference_target_id",
     "reference_motif_iupac",
@@ -394,9 +395,14 @@ def reverse_link_known_motifs(
     characterized_map_tsv: Optional[Path] = None,
     max_links_per_motif: int = 5,
     rm_window_bp: int = 5_000,
+    policy: str = "evidence-weighted",
 ) -> list[dict[str, str]]:
     """Rank candidate enzymes for experimentally known motifs and write evidence."""
 
+    if policy not in {"evidence-weighted", "motif-aware"}:
+        raise MtaseMotifError(f"Unknown known-motif policy: {policy!r}")
+    if max_links_per_motif < 1:
+        raise MtaseMotifError("max_links_per_motif must be positive")
     known_motifs = load_known_motifs(known_motifs_tsv)
     candidate_rows = {
         row.get("candidate_id", ""): row
@@ -425,6 +431,18 @@ def reverse_link_known_motifs(
         type_iii_r_hits=type_iii_r_hits,
         window_bp=rm_window_bp,
     )
+    if policy == "motif-aware":
+        rows = _motif_aware_links(
+            known_motifs=known_motifs,
+            candidate_rows=candidate_rows,
+            characterized_hits=characterized_hits,
+            reference_catalog=reference_catalog,
+            type_iii_m_hits=type_iii_m_hits,
+            restriction_partners=restriction_partners,
+            max_links_per_motif=max_links_per_motif,
+        )
+        write_tsv(out_tsv, KNOWN_MOTIF_LINK_COLS, rows)
+        return rows
     exact_reservations = _exact_candidate_reservations(
         known_motifs=known_motifs,
         candidate_rows=candidate_rows,
@@ -591,6 +609,7 @@ def reverse_link_known_motifs(
                     "link_state": link_state,
                     "link_confidence": confidence,
                     "link_score": f"{float(item['score']):.3f}",
+                    "link_policy": policy,
                     "reference_id": evidence.reference.reference_id,
                     "reference_target_id": evidence.hit.target,
                     "reference_motif_iupac": evidence.reference.motif_iupac,
@@ -627,6 +646,134 @@ def reverse_link_known_motifs(
 
     write_tsv(out_tsv, KNOWN_MOTIF_LINK_COLS, output_rows)
     return output_rows
+
+
+def _alignment_rank(hit: SearchHit) -> tuple[float, ...]:
+    return hit.bits, -hit.evalue, hit.qcov, hit.tcov, hit.pident
+
+
+def _motif_aware_links(
+    *,
+    known_motifs: list[KnownMotif],
+    candidate_rows: dict[str, dict[str, str]],
+    characterized_hits: dict[str, list[SearchHit]],
+    reference_catalog: dict[str, ReferenceEntry],
+    type_iii_m_hits: dict[str, list[SearchHit]],
+    restriction_partners: dict[str, RestrictionPartner],
+    max_links_per_motif: int,
+) -> list[dict[str, str]]:
+    """Select complete motif matches using the published baseline's fixed rules.
+
+    Discovery scores, inferred sequence-first labels and neighborhood evidence
+    do not rank or veto these links. Context is attached after selection. The
+    existing high/linked labels denote a unique qualifying winner, not a
+    calibrated confidence probability; the composite link_score is left blank.
+    """
+    rows: list[dict[str, str]] = []
+    for known in known_motifs:
+        candidates: list[tuple[str, ReferenceEvidence, int]] = []
+        excluded: set[str] = set()
+        for candidate_id in candidate_rows:
+            compatible: list[ReferenceEvidence] = []
+            for hit in characterized_hits.get(candidate_id, []):
+                if not (hit.evalue <= 1e-5 and hit.pident >= 30.0
+                        and hit.qcov >= 50.0 and hit.tcov >= 50.0):
+                    continue
+                reference = reference_catalog.get(hit.target)
+                if reference is None or not reference.motif_iupac:
+                    continue
+                if set(reference.motif_iupac) == {"N"}:
+                    continue
+                evidence = _reference_evidence(known, hit, reference)
+                if evidence is None or evidence.relation.label != "exact":
+                    continue
+                if _reference_conflicts(evidence):
+                    excluded.add("excluded_reference_metadata_conflict")
+                    continue
+                compatible.append(evidence)
+            if compatible:
+                # Reference IDs only make equivalent evidence display stable.
+                # They never break a tie between candidate proteins.
+                best = max(compatible, key=lambda e: (
+                    _alignment_rank(e.hit), e.reference.protein_id,
+                ))
+                count = len({e.reference.reference_id for e in compatible})
+                candidates.append((candidate_id, best, count))
+
+        if not candidates:
+            row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
+            row.update(_empty_link_row(known))
+            row["link_policy"] = "motif-aware"
+            row["warnings"] = ";".join([
+                "no_qualifying_complete_motif_match", *sorted(excluded),
+            ])
+            rows.append(row)
+            continue
+
+        candidates.sort(key=lambda item: item[0])
+        candidates.sort(key=lambda item: _alignment_rank(item[1].hit), reverse=True)
+        winning_rank = _alignment_rank(candidates[0][1].hit)
+        tied = sum(_alignment_rank(item[1].hit) == winning_rank for item in candidates) > 1
+        for rank, (candidate_id, evidence, count) in enumerate(
+            candidates[:max_links_per_motif], start=1,
+        ):
+            type_m = _best_role_hit(type_iii_m_hits.get(candidate_id, []))
+            partner = restriction_partners.get(candidate_id)
+            warnings = sorted(excluded)
+            if evidence.methylation_compatibility == "unknown":
+                warnings.append("reference_methylation_not_compared")
+            if evidence.mod_position_compatibility == "unknown":
+                warnings.append("mod_position_not_compared")
+            if type_m is not None and _sequence_quality(type_m) >= 0.55 and partner is None:
+                warnings.append("type_iii_r_partner_not_found")
+            if _closer_nonmatching_reference(
+                evidence, characterized_hits.get(candidate_id, []), reference_catalog,
+            ):
+                warnings.append("closer_reference_has_different_motif")
+            if tied and rank == 1:
+                warnings.append("top_candidates_tied")
+            row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
+            row.update({
+                "known_motif_id": known.motif_id,
+                "observed_motif_iupac": known.motif_iupac,
+                "methylation": known.methylation,
+                "mod_position": known.mod_position,
+                "source": known.source,
+                "candidate_id": candidate_id,
+                "rank": str(rank),
+                "link_state": ("ambiguous" if tied else "linked") if rank == 1 else "alternative",
+                "link_confidence": "medium" if tied else "high",
+                "link_policy": "motif-aware",
+                "reference_id": evidence.reference.reference_id,
+                "reference_target_id": evidence.hit.target,
+                "reference_motif_iupac": evidence.reference.motif_iupac,
+                "reference_methylation": evidence.reference.methylation,
+                "reference_mod_position": evidence.reference.mod_position,
+                "reference_methylation_source": evidence.reference.methylation_source,
+                "reference_mod_position_source": evidence.reference.mod_position_source,
+                "reference_metadata_match_state": evidence.reference.metadata_match_state,
+                "methylation_compatibility": evidence.methylation_compatibility,
+                "mod_position_compatibility": evidence.mod_position_compatibility,
+                "reference_orientation": evidence.relation.reference_orientation,
+                "motif_relation": evidence.relation.label,
+                "motif_mismatches": "0",
+                "reference_evalue": f"{evidence.hit.evalue:g}",
+                "reference_bits": f"{evidence.hit.bits:g}",
+                "reference_pident_pct": f"{evidence.hit.pident:g}",
+                "reference_qcov_pct": f"{evidence.hit.qcov:g}",
+                "reference_tcov_pct": f"{evidence.hit.tcov:g}",
+                "supporting_reference_count": str(count),
+                "type_iii_m_reference_id": type_m.target if type_m else "",
+                "type_iii_m_pident_pct": f"{type_m.pident:g}" if type_m else "",
+                "type_iii_m_qcov_pct": f"{type_m.qcov:g}" if type_m else "",
+                "type_iii_m_tcov_pct": f"{type_m.tcov:g}" if type_m else "",
+                "rm_partner_id": partner.gene_id if partner else "",
+                "rm_partner_distance_bp": str(partner.distance_bp) if partner else "",
+                "rm_partner_reference_id": partner.reference_id if partner else "",
+                "warnings": ";".join(warnings),
+            })
+            rows.append(row)
+    return rows
 
 
 def _exact_candidate_reservations(
@@ -1188,6 +1335,7 @@ def _empty_link_row(known: KnownMotif) -> dict[str, str]:
         "source": known.source,
         "rank": "1",
         "link_state": "unresolved",
+        "link_policy": "evidence-weighted",
         "warnings": "no_compatible_reference_hit",
     }
 
