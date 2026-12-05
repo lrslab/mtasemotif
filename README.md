@@ -21,6 +21,10 @@ separate Type III M-subunit and neighboring R-subunit evidence; the optional
 `motif-aware` policy reports that context as annotation. The sequence-first
 stages run before this optional reconciliation.
 
+The manuscript evaluates the optional `motif-aware` policy. Select it explicitly
+with `--known-motifs known_motifs.tsv --known-motif-policy motif-aware`.
+Supplying known motifs without the policy option uses `evidence-weighted`.
+
 The important scientific boundary is that motif assignment is homology-based.
 A genome alone usually does not contain enough information to determine an
 MTase recognition motif de novo. Candidates without adequate reference or
@@ -133,6 +137,20 @@ mtase-motif doctor --genome genome.fna
 
 Add `--json` for a machine-readable report and inspect its top-level `ok` and
 `issues` fields before launching a long run.
+
+For motif-to-enzyme linking with the policy evaluated in the manuscript:
+
+```bash
+mtase-motif run \
+  --genome genome.fna \
+  --known-motifs known_motifs.tsv \
+  --known-motif-policy motif-aware \
+  --out results/genome-motif-aware \
+  -j 4
+```
+
+This selects the evaluated policy. Reproducing the reported benchmark counts
+also requires its archived software, input data and reference conditions.
 
 Run the complete sequence-first workflow:
 
@@ -285,6 +303,11 @@ can replace a sequence-first primary call; medium and ambiguous links remain hin
 score is a ranking heuristic, not a probability. See the
 [known-motif linking guide](https://github.com/lrslab/mtasemotif/blob/main/docs/known_motif_linking.md)
 for details.
+
+The unreleased primary-set output correction records all tied highest candidates
+in `primary_candidate_ids_json`, separately from the five-row display cap.
+Lower-scoring alternatives cannot enter that primary set. See the
+[output contract](docs/output_schema.md#detailsknown_motif_linkstsv).
 
 ### Methylation support
 

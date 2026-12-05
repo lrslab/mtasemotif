@@ -248,6 +248,19 @@ identity, with exact ties retained. `linked/high` identifies a unique qualifying
 winner under those rules, not a calibrated probability. Type III context and
 candidate architecture are annotations for that decision. See the
 [policy guide](known_motif_linking.md#choosing-a-policy) for eligibility thresholds.
+
+The local `primary-set-contract-v1` correction separates primary membership
+from display order. `primary_candidate_ids_json` stores the complete sorted
+JSON array of maximum-tuple candidate IDs, `primary_candidate_count` its size,
+and `primary_set_truncated` is `true` when the display omits a primary member.
+These fields are repeated on motif-aware rows; unresolved rows carry `[]`, `0`
+and `false`. They are blank for the evidence-weighted policy. Every displayed
+tied maximum is `ambiguous`; lower-scoring rows are `alternative`. The five-row
+display limit and ID ordering do not change the primary set. With a unique top
+tuple, alternative rows also carry `high`; this label describes the ranking
+situation and is not a candidate-specific probability. This local correction
+is recorded under Unreleased in the changelog; it is not a published release.
+
 The protein identity and coverage fields use 0–100 percentages.
 `rm_partner_distance_bp` is the intergenic distance to the independently
 detected Type III R candidate; it is blank when coordinates or a qualifying

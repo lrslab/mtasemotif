@@ -121,6 +121,19 @@ qualifying winner under the stated rules; it is not a calibrated probability
 or a claim of experimentally verified function. Reconciliation with the
 sequence-first result still preserves alternatives and unknown input positions.
 
+
+The local `primary-set-contract-v1` correction separates primary membership
+from display order. `primary_candidate_ids_json` stores the complete sorted
+JSON array of maximum-tuple candidate IDs, `primary_candidate_count` its size,
+and `primary_set_truncated` is `true` when the display omits a primary member.
+These fields are repeated on motif-aware rows; unresolved rows carry `[]`, `0`
+and `false`. They are blank for the evidence-weighted policy. Every displayed
+tied maximum is `ambiguous`; lower-scoring rows are `alternative`. The five-row
+display limit and ID ordering do not change the primary set. With a unique top
+tuple, alternative rows also carry `high`; this label describes the ranking
+situation and is not a candidate-specific probability. This local correction
+is recorded under Unreleased in the changelog; it is not a published release.
+
 This mode implements the transparent motif-aware best-hit decision rule. It
 does not by itself establish an improvement over that baseline.
 
@@ -167,7 +180,7 @@ do not count as chemical or positional confirmation.
 
 ## Interpreting the result
 
-The complete ranking is written to `details/known_motif_links.tsv`. It has one
+The capped candidate display is written to `details/known_motif_links.tsv`. It has one
 or more rows per observed motif, up to five candidate rows by default. A motif
 with no qualifying candidate has one `unresolved` row with a blank
 `candidate_id`.

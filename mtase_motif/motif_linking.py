@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,9 @@ KNOWN_MOTIF_LINK_COLS = [
     "rm_partner_distance_bp",
     "rm_partner_reference_id",
     "warnings",
+    "primary_candidate_ids_json",
+    "primary_candidate_count",
+    "primary_set_truncated",
 ]
 
 
@@ -610,6 +614,9 @@ def reverse_link_known_motifs(
                     "link_confidence": confidence,
                     "link_score": f"{float(item['score']):.3f}",
                     "link_policy": policy,
+                    "primary_candidate_ids_json": "",
+                    "primary_candidate_count": "",
+                    "primary_set_truncated": "",
                     "reference_id": evidence.reference.reference_id,
                     "reference_target_id": evidence.hit.target,
                     "reference_motif_iupac": evidence.reference.motif_iupac,
@@ -704,6 +711,9 @@ def _motif_aware_links(
             row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
             row.update(_empty_link_row(known))
             row["link_policy"] = "motif-aware"
+            row["primary_candidate_ids_json"] = "[]"
+            row["primary_candidate_count"] = "0"
+            row["primary_set_truncated"] = "false"
             row["warnings"] = ";".join([
                 "no_qualifying_complete_motif_match", *sorted(excluded),
             ])
@@ -713,7 +723,11 @@ def _motif_aware_links(
         candidates.sort(key=lambda item: item[0])
         candidates.sort(key=lambda item: _alignment_rank(item[1].hit), reverse=True)
         winning_rank = _alignment_rank(candidates[0][1].hit)
-        tied = sum(_alignment_rank(item[1].hit) == winning_rank for item in candidates) > 1
+        primary_ids = sorted(item[0] for item in candidates
+                             if _alignment_rank(item[1].hit) == winning_rank)
+        primary_set = set(primary_ids)
+        tied = len(primary_ids) > 1
+        displayed_ids = {item[0] for item in candidates[:max_links_per_motif]}
         for rank, (candidate_id, evidence, count) in enumerate(
             candidates[:max_links_per_motif], start=1,
         ):
@@ -730,7 +744,7 @@ def _motif_aware_links(
                 evidence, characterized_hits.get(candidate_id, []), reference_catalog,
             ):
                 warnings.append("closer_reference_has_different_motif")
-            if tied and rank == 1:
+            if tied and candidate_id in primary_set:
                 warnings.append("top_candidates_tied")
             row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
             row.update({
@@ -741,9 +755,12 @@ def _motif_aware_links(
                 "source": known.source,
                 "candidate_id": candidate_id,
                 "rank": str(rank),
-                "link_state": ("ambiguous" if tied else "linked") if rank == 1 else "alternative",
+                "link_state": ("ambiguous" if tied else "linked") if candidate_id in primary_set else "alternative",
                 "link_confidence": "medium" if tied else "high",
                 "link_policy": "motif-aware",
+                "primary_candidate_ids_json": json.dumps(primary_ids),
+                "primary_candidate_count": str(len(primary_ids)),
+                "primary_set_truncated": str(not primary_set <= displayed_ids).lower(),
                 "reference_id": evidence.reference.reference_id,
                 "reference_target_id": evidence.hit.target,
                 "reference_motif_iupac": evidence.reference.motif_iupac,

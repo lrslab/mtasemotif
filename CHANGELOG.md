@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — primary-set-contract-v1 (2026-10-12)
+
+- Separate motif-aware maximum-tuple membership from sequential display rank.
+- Mark all displayed tied maxima ambiguous and expose the full primary IDs,
+  count and display-truncation flag, including ties larger than five candidates.
+- Add regression cases for unique maxima, tied maxima with a lower alternative,
+  and six tied maxima. Eligibility gates and ranking tuples are unchanged.
+- Preserve the previously evaluated snapshot and record the manuscript adapter
+  correction and frozen-result replay separately in the research archive.
+  This local patch does not identify a new public release.
+
 ## 0.4.0 - 2026-09-21
 
 Version 0.4.0 expands MTase discovery, adds an optional motif-aware linking

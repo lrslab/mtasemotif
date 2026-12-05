@@ -166,3 +166,24 @@ def test_inference_propagates_policy_and_preserves_unknown_observed_position(tmp
     assert calls[0]["architecture_confidence_update"] == "annotation_only"
     assert calls[0]["mod_position"] == ""
     assert calls[0]["mod_position_source"] == "known_motif_input_unknown"
+
+
+@pytest.mark.parametrize("scores,expected,states,truncated", [
+    ({"A": 100, "B": 80}, ["A"], ["linked", "alternative"], "false"),
+    ({"A": 100, "B": 100, "C": 80}, ["A", "B"], ["ambiguous", "ambiguous", "alternative"], "false"),
+    ({f"T{i}": 100 for i in range(1, 7)}, [f"T{i}" for i in range(1, 7)], ["ambiguous"] * 5, "true"),
+])
+def test_primary_membership_survives_display_cap(
+    tmp_path, scores, expected, states, truncated,
+):
+    import json
+
+    rows = reverse_link_known_motifs(**inputs(
+        tmp_path, observed="GATC", chemistry="", position="",
+        hits=[(c, "ref", "1e-20", str(bits), "50", "90", "90")
+              for c, bits in reversed(list(scores.items()))],
+    ), max_links_per_motif=5)
+    assert [r["link_state"] for r in rows] == states
+    assert all(json.loads(r["primary_candidate_ids_json"]) == expected for r in rows)
+    assert all(r["primary_candidate_count"] == str(len(expected)) for r in rows)
+    assert all(r["primary_set_truncated"] == truncated for r in rows)
