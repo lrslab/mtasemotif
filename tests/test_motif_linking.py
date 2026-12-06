@@ -179,6 +179,7 @@ def test_ap1_reverse_linking_uses_rm_pair_and_caps_one_mismatch(tmp_path: Path) 
     }
     out = tmp_path / "links.tsv"
     rows = reverse_link_known_motifs(
+        policy="evidence-weighted",
         known_motifs_tsv=paths["known"],
         candidates_tsv=paths["candidates"],
         calls_by_id=calls,
@@ -241,6 +242,7 @@ def test_exact_orphan_mtase_link_can_be_high_without_r_partner(tmp_path: Path) -
     empty.write_text(SEARCH_HEADER)
     out = tmp_path / "links.tsv"
     rows = reverse_link_known_motifs(
+        policy="evidence-weighted",
         known_motifs_tsv=known,
         candidates_tsv=candidates,
         calls_by_id={},
@@ -338,6 +340,7 @@ def _link_one_event(
     search = tmp_path / "search.tsv"
     search.write_text(SEARCH_HEADER + "writer\tref\t0\t1000\t100\t100\t100\n")
     rows = reverse_link_known_motifs(
+        policy="evidence-weighted",
         known_motifs_tsv=known, candidates_tsv=candidates, calls_by_id=calls or {},
         characterized_search_tsv=search, characterized_proteins_faa=fasta,
         characterized_map_tsv=catalog, type_iii_m_search_tsv=search,

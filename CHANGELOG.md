@@ -1,15 +1,17 @@
 # Changelog
 
-## Unreleased — primary-set-contract-v1 (2026-10-12)
+## 0.5.0 - 2026-12-05
 
-- Separate motif-aware maximum-tuple membership from sequential display rank.
-- Mark all displayed tied maxima ambiguous and expose the full primary IDs,
-  count and display-truncation flag, including ties larger than five candidates.
-- Add regression cases for unique maxima, tied maxima with a lower alternative,
-  and six tied maxima. Eligibility gates and ranking tuples are unchanged.
-- Preserve the previously evaluated snapshot and record the manuscript adapter
-  correction and frozen-result replay separately in the research archive.
-  This local patch does not identify a new public release.
+- **Default change:** `--known-motifs` now selects `motif-aware`. Specify
+  `--known-motif-policy evidence-weighted` to retain v0.4.0 scoring.
+- Report each selected characterized reference's competition rank and bitscore
+  gap within its protein. The closer-reference warning uses strictly higher
+  bitscores among eligible, informative targets with different motif labels.
+- Add `--known-motif-max-depth` for motif-aware linking. Omit it for the
+  full retrieved pool. The run manifest records the chosen depth.
+- Report the complete primary candidate set, its size and display truncation.
+  Mark each displayed tied maximum ambiguous. The link detail table has
+  44 columns. The main results schema is still v2.
 
 ## 0.4.0 - 2026-09-21
 

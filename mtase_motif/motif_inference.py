@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from mtase_motif.config import MOTIF_THRESHOLD_PROFILES
+from mtase_motif.config import DEFAULT_KNOWN_MOTIF_POLICY, MOTIF_THRESHOLD_PROFILES
 from mtase_motif.methylation import methylation_labels, normalize_methylation
 from mtase_motif.methylation_support import (
     MethylationSupport,
@@ -304,7 +304,8 @@ def infer_motifs(
     methylation_support_tsv: Optional[Path] = None,
     methylation_rescue_unresolved: bool = False,
     known_motifs_tsv: Optional[Path] = None,
-    known_motif_policy: str = "evidence-weighted",
+    known_motif_policy: str = DEFAULT_KNOWN_MOTIF_POLICY,
+    known_motif_max_depth: Optional[int] = None,
     known_motif_links_out: Optional[Path] = None,
     characterized_search_tsv: Optional[Path] = None,
     characterized_proteins_faa: Optional[Path] = None,
@@ -435,6 +436,7 @@ def infer_motifs(
         assert characterized_proteins_faa is not None
         known_link_rows = reverse_link_known_motifs(
             policy=known_motif_policy,
+            max_depth=known_motif_max_depth,
             known_motifs_tsv=known_motifs_tsv,
             candidates_tsv=candidates_tsv,
             calls_by_id=results_by_id,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def _build_sdist(tmp_path: Path) -> Path:
-    subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--outdir", str(tmp_path)])
+    subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(tmp_path)])
     return next(tmp_path.glob("*.tar.gz"))
 
 

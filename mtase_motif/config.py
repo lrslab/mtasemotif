@@ -8,8 +8,18 @@ from mtase_motif.util import MtaseMotifError
 
 
 DEFAULT_DB_DIR = Path.home() / ".cache" / "mtase-motif" / "db"
+DEFAULT_KNOWN_MOTIF_POLICY = "motif-aware"
 # Translation tables accepted by the supported Prodigal 2.x CLI.
 PRODIGAL_GENETIC_CODES = frozenset(range(1, 26)) - {7, 8, 17, 18, 19, 20}
+
+
+def validate_known_motif_depth(depth: Optional[int], policy: str) -> None:
+    if depth is None:
+        return
+    if type(depth) is not int or depth < 1:
+        raise MtaseMotifError("--known-motif-max-depth must be a positive integer")
+    if policy != "motif-aware":
+        raise MtaseMotifError("--known-motif-max-depth requires the motif-aware policy")
 
 
 @dataclass(frozen=True)
@@ -226,7 +236,7 @@ class RunConfig:
     keep_work: bool = False
     methylation_support_tsv: Optional[Path] = None
     known_motifs_tsv: Optional[Path] = None
-    known_motif_policy: str = "evidence-weighted"
+    known_motif_policy: str = DEFAULT_KNOWN_MOTIF_POLICY
     methylation_rescue_unresolved: bool = False
     rebase_search_backend: str = "auto"
     motif_sensitivity: str = "balanced"
@@ -248,6 +258,7 @@ class RunConfig:
     rebase_hint_min_qcov: Optional[float] = None
     rebase_hint_min_tcov: Optional[float] = None
     genetic_code: int = 11
+    known_motif_max_depth: Optional[int] = None
 
     def motif_thresholds(self) -> MotifThresholds:
         return resolve_motif_thresholds(
@@ -273,6 +284,7 @@ class RunConfig:
 
     def normalized(self) -> "RunConfig":
         known_motif_policy = self.known_motif_policy.strip().lower()
+        validate_known_motif_depth(self.known_motif_max_depth, known_motif_policy)
         if known_motif_policy not in {"evidence-weighted", "motif-aware"}:
             raise MtaseMotifError(
                 "Unknown known-motif policy. Choose evidence-weighted or motif-aware."
@@ -305,6 +317,7 @@ class RunConfig:
             else None,
             methylation_rescue_unresolved=bool(self.methylation_rescue_unresolved),
             known_motif_policy=known_motif_policy,
+            known_motif_max_depth=self.known_motif_max_depth,
             rebase_search_backend=rebase_search_backend,
             motif_sensitivity=self.motif_sensitivity.strip().lower(),
             motif_max_evalue=self.motif_max_evalue,

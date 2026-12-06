@@ -16,14 +16,11 @@ The default sequence-first workflow combines:
 
 When experimental motifs are already known but their enzymes are not, the
 optional motif-first reverse-linking workflow ranks genome candidates against
-characterized REBASE MTases. The default `evidence-weighted` policy can use
-separate Type III M-subunit and neighboring R-subunit evidence; the optional
-`motif-aware` policy reports that context as annotation. The sequence-first
-stages run before this optional reconciliation.
-
-The manuscript evaluates the optional `motif-aware` policy. Select it explicitly
-with `--known-motifs known_motifs.tsv --known-motif-policy motif-aware`.
-Supplying known motifs without the policy option uses `evidence-weighted`.
+characterized REBASE MTases. With `--known-motifs`, version 0.5.0 defaults to
+`motif-aware`, the policy evaluated in the manuscript. It selects complete
+motif matches within each protein and ranks the resulting proteins by alignment.
+To reproduce the v0.4.0 default, specify `--known-motif-policy evidence-weighted`.
+Both policies run after sequence-first discovery.
 
 The important scientific boundary is that motif assignment is homology-based.
 A genome alone usually does not contain enough information to determine an
@@ -33,7 +30,7 @@ fabricated motif.
 
 ## Workflow overview
 
-![Three-panel workflow: sequence-first MTase discovery and motif assignment, optional motif-first enzyme linking, and evidence-aware reporting.](https://raw.githubusercontent.com/lrslab/mtasemotif/v0.4.0/docs/figures/mtase_motif_summary.png)
+![Three-panel workflow: sequence-first MTase discovery and motif assignment, optional motif-first enzyme linking, and evidence-aware reporting.](https://raw.githubusercontent.com/lrslab/mtasemotif/v0.5.0/docs/figures/mtase_motif_summary.png)
 
 **a.** Protein-domain and REBASE evidence identify candidates, followed by
 reference-guided motif assignment. **b.** Observed motifs optionally link back
@@ -42,8 +39,8 @@ call. **c.** Optional methylation support adjusts confidence before reporting;
 FIMO scanning is enabled with `--list-loci`. Protein tracks, GATC and ranks are
 schematic examples, not experimental results.
 
-[Vector diagram](https://raw.githubusercontent.com/lrslab/mtasemotif/v0.4.0/docs/figures/mtase_motif_summary.svg)
-and [panel guide](https://github.com/lrslab/mtasemotif/blob/v0.4.0/docs/figures/README.md).
+[Vector diagram](https://raw.githubusercontent.com/lrslab/mtasemotif/v0.5.0/docs/figures/mtase_motif_summary.svg)
+and [panel guide](https://github.com/lrslab/mtasemotif/blob/v0.5.0/docs/figures/README.md).
 PNG and SVG copies are included under `docs/figures/` in the source distribution.
 
 ## Installation
@@ -145,6 +142,7 @@ mtase-motif run \
   --genome genome.fna \
   --known-motifs known_motifs.tsv \
   --known-motif-policy motif-aware \
+  --rebase-search-backend blastp \
   --out results/genome-motif-aware \
   -j 4
 ```
@@ -212,8 +210,8 @@ The output layout separates the routine result from audit-level detail:
 `candidate_id` links `results.tsv` to candidate-oriented detail rows.
 `details/known_motif_links.tsv` is instead organized by observed motif; it may
 contain several candidate rows per motif or a blank candidate for an
-unresolved motif. Its 39-column schema includes policy and reference metadata;
-read detail fields by column name. `results.tsv` is the table to use for routine
+unresolved motif. Its 44-column schema includes reference depth, primary membership and policy metadata.
+Read detail fields by column name. `results.tsv` is the table to use for routine
 analysis; the detail tables explain discovery evidence and every assignment route. Internal
 files under `work/` are deleted after a successful validation; use
 `--keep-work` only when debugging. The CLI validates IDs, ranks, and summary
@@ -276,7 +274,7 @@ mtase-motif run \
 
 Choose the reverse-linking policy with `--known-motif-policy`:
 
-| Behavior | `evidence-weighted` (default) | `motif-aware` (optional) |
+| Behavior | `evidence-weighted` (opt-in) | `motif-aware` (default) |
 | --- | --- | --- |
 | Motif agreement | Exact, IUPAC-compatible, contained, or one-position-difference evidence | Identical complete motif strings in either orientation |
 | Ranking | Weighted reference homology, candidate evidence, chemistry and Type III context | Bitscore, then lower e-value, query coverage, reference coverage and identity |
@@ -291,23 +289,15 @@ position or source conflicts exclude a reference; missing metadata stays
 unknown and is reported in warnings. In this policy, `linked/high` means a
 unique qualifying winner, not a calibrated probability or verified function.
 
-This writes `details/known_motif_links.tsv`, with ranked genome candidates for
-each observed motif. Under the default policy, exact or compatible motif
-agreement and strong full-length protein homology provide the primary evidence.
-A nearby independently detected Type III R subunit can raise a Type III M
-link to high confidence. A
-one-position motif difference is capped at medium confidence, close candidates
-remain ambiguous, and a candidate strongly supporting another known motif is
-penalized for mismatch-only explanations. Only a unique `linked/high` result
-can replace a sequence-first primary call; medium and ambiguous links remain hints. The link
-score is a ranking heuristic, not a probability. See the
-[known-motif linking guide](https://github.com/lrslab/mtasemotif/blob/main/docs/known_motif_linking.md)
-for details.
-
-The unreleased primary-set output correction records all tied highest candidates
-in `primary_candidate_ids_json`, separately from the five-row display cap.
-Lower-scoring alternatives cannot enter that primary set. See the
-[output contract](docs/output_schema.md#detailsknown_motif_linkstsv).
+Each row of `details/known_motif_links.tsv` reports the selected reference's
+`reference_competition_rank` within that protein and its `reference_bits_gap`
+below the best eligible reference. Equal bitscores share a rank. The separate
+`rank` column orders displayed candidate proteins. Use `--known-motif-max-depth 5`
+to restrict motif-aware selection to references within competition rank five.
+By default all eligible retrieved references participate. The primary set includes
+all proteins tied at the maximum alignment tuple, including members beyond the
+five-row display. See the [linking guide](docs/known_motif_linking.md#choosing-a-policy)
+and [field definitions](docs/output_schema.md#detailsknown_motif_linkstsv).
 
 ### Methylation support
 
