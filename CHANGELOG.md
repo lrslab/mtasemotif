@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 - 2026-12-05
+
+- **Default change:** `--known-motifs` now selects `motif-aware`. Specify
+  `--known-motif-policy evidence-weighted` to retain v0.4.0 scoring.
+- Report each selected characterized reference's competition rank and bitscore
+  gap within its protein. The closer-reference warning uses strictly higher
+  bitscores among eligible, informative targets with different motif labels.
+- Add `--known-motif-max-depth` for motif-aware linking. Omit it for the
+  full retrieved pool. The run manifest records the chosen depth.
+- Report the complete primary candidate set, its size and display truncation.
+  Mark each displayed tied maximum ambiguous. The link detail table has
+  44 columns. The main results schema is still v2.
+
 ## 0.4.0 - 2026-09-21
 
 Version 0.4.0 expands MTase discovery, adds an optional motif-aware linking

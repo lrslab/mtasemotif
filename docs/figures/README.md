@@ -4,7 +4,7 @@
 
 [Editable vector artwork](mtase_motif_summary.svg).
 
-The three panels summarize the 0.4.0 workflow. Protein tracks, the GATC motif
+The three panels summarize the 0.5.0 workflow. Protein tracks, the GATC motif
 and candidate ranks are schematic; they do not show measured data or benchmark
 results. M, S and R denote methylation, specificity and restriction components.
 
@@ -23,8 +23,8 @@ These states are reported separately from confidence.
 **b. Optional motif-first linking.** `--known-motifs` supplies experimentally
 observed motifs, with optional chemistry, position and source metadata. The
 sequence-first workflow still runs, and reverse linking ranks its candidates
-against characterized REBASE MTases. Under the default `evidence-weighted`
-policy, Type III M/R context contributes to the score. Under `motif-aware`,
+against characterized REBASE MTases. Under the `evidence-weighted`
+policy, Type III M/R context contributes to the score. Under the default `motif-aware` policy,
 complete motif matches pass fixed alignment and reference-metadata gates,
 then rank by alignment strength; Type III context remains annotation. Only a
 unique `linked/high` result may update the primary call. Other qualifying links

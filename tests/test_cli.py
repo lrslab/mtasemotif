@@ -415,7 +415,7 @@ def test_run_help_documents_known_motif_input_contract() -> None:
     assert "motif_id" in result.output
 
 
-@pytest.mark.parametrize("policy", ["evidence-weighted", "motif-aware"])
+@pytest.mark.parametrize("policy", ["evidence-weighted", "motif-aware", None])
 def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch, policy) -> None:
     genome = tmp_path / "genome.fa"
     genome.write_text(">contig\nACGT\n")
@@ -447,15 +447,16 @@ def test_run_cli_parses_rebase_search_backend(tmp_path: Path, monkeypatch, polic
             str(tmp_path / "out"),
             "--rebase-search-backend",
             "blastp",
-            "--known-motif-policy",
-            policy,
+            *(["--known-motif-policy", policy] if policy else []),
+            *(["--known-motif-max-depth", "5"] if policy is None else []),
             "--dry-run",
         ],
     )
 
     assert result.exit_code == 0, result.output
     assert captured["cfg"].rebase_search_backend == "blastp"
-    assert captured["cfg"].known_motif_policy == policy
+    assert captured["cfg"].known_motif_policy == (policy or "motif-aware")
+    assert captured["cfg"].known_motif_max_depth == (5 if policy is None else None)
 
 
 def test_run_config_rejects_unknown_known_motif_policy(tmp_path: Path) -> None:
@@ -822,3 +823,10 @@ def test_doctor_report_flags_missing_out_dir(tmp_path: Path) -> None:
     report = collect_doctor_report(db_dir=tmp_path / "missing_db", out_dir=missing_out)
 
     assert any(f"out_dir path missing: {missing_out.resolve()}" == issue for issue in report["issues"])
+
+
+@pytest.mark.parametrize("depth,policy", [(0, "motif-aware"), (-2, "motif-aware"), (5, "evidence-weighted")])
+def test_run_config_rejects_invalid_reference_depth(tmp_path, depth, policy):
+    with pytest.raises(MtaseMotifError, match="known-motif-max-depth"):
+        RunConfig(tmp_path / "genome", tmp_path / "db", tmp_path / "out",
+                  known_motif_policy=policy, known_motif_max_depth=depth).normalized()

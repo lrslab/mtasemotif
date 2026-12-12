@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _build_sdist(tmp_path: Path) -> Path:
-    subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--outdir", str(tmp_path)])
+    subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(tmp_path)])
     return next(tmp_path.glob("*.tar.gz"))
 
 
@@ -136,6 +136,11 @@ def test_documentation_matches_public_output_schema() -> None:
     )
 
     assert not missing, f"Public columns missing from output_schema.md: {missing}"
+    link_section = schema_doc.split("## `details/known_motif_links.tsv`", 1)[1]
+    groups = link_section.split("| Column group | Columns |", 1)[1].split("\n\n", 1)[0]
+    assert sorted(re.findall(r"`([^`]+)`", groups)) == sorted(KNOWN_MOTIF_LINK_COLS)
+    assert f"This detail table contains {len(KNOWN_MOTIF_LINK_COLS)} columns" in link_section
+
     assert f"`{RESULT_SCHEMA_VERSION}`" in schema_doc
     assert f"The main table contains {len(RESULT_COLS)} columns." in schema_doc
 

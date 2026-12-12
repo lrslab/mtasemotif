@@ -96,8 +96,9 @@ when a Type III system is plausible.
 
 ## Choosing a policy
 
-`--known-motif-policy evidence-weighted` is the existing default. The simpler
-`--known-motif-policy motif-aware` policy uses these fixed rules:
+Starting in 0.5.0, supplying `--known-motifs` selects `motif-aware`. For
+the v0.4.0 default, specify `--known-motif-policy evidence-weighted`.
+The motif-aware policy uses these rules:
 
 - The complete motif string must match in the forward or reverse-complement
   orientation. Unequal IUPAC strings, substring matches and one-position
@@ -121,10 +122,31 @@ qualifying winner under the stated rules; it is not a calibrated probability
 or a claim of experimentally verified function. Reconciliation with the
 sequence-first result still preserves alternatives and unknown input positions.
 
-This mode implements the transparent motif-aware best-hit decision rule. It
-does not by itself establish an improvement over that baseline.
 
-## Evidence path for the default policy
+For each protein, the software ranks the retrieved reference targets before
+matching the observed motif. It keeps the best alignment tuple per target and
+applies the policy's alignment gates and informative-label requirement.
+`reference_competition_rank` is one plus the number of eligible targets with a
+strictly higher bitscore. `reference_bits_gap` is the highest eligible bitscore
+minus the selected bitscore. For example, scores of 100, 100 and 85 have ranks
+1, 1 and 3 and gaps of 0, 0 and 15 bits. A strictly higher-scoring eligible
+target with a different complete motif in either orientation triggers
+`closer_reference_has_different_motif`.
+
+With `--known-motif-max-depth 5`, only ranks 1 through 5 can support a
+motif-aware assignment. Candidates then compete on their best usable match.
+The default considers all eligible targets returned by the search, up to 250
+per protein. To reproduce the manuscript's BLASTP results, specify
+`--rebase-search-backend blastp --known-motif-policy motif-aware`.
+The `auto` backend can select MMseqs2, which computes coverage differently.
+
+`primary_candidate_ids_json` lists all proteins tied at the highest alignment
+tuple in sorted order. `primary_candidate_count` includes every member, and
+`primary_set_truncated` reports whether the five-row display omits any.
+Every displayed tied maximum is ambiguous. An unresolved motif has an empty
+list, count zero and truncation flag false.
+
+## Evidence-weighted linking
 
 For every observed motif, mtase-motif:
 
@@ -167,7 +189,7 @@ do not count as chemical or positional confirmation.
 
 ## Interpreting the result
 
-The complete ranking is written to `details/known_motif_links.tsv`. It has one
+The capped candidate display is written to `details/known_motif_links.tsv`. It has one
 or more rows per observed motif, up to five candidate rows by default. A motif
 with no qualifying candidate has one `unresolved` row with a blank
 `candidate_id`.
@@ -176,15 +198,15 @@ with no qualifying candidate has one `unresolved` row with a blank
 
 - `linked`: the rank-1 candidate has unique high-confidence support.
 - `candidate`: the rank-1 evidence is worth follow-up but is not definitive.
-- `ambiguous`: the default policy's top candidates are too close, or the
+- `ambiguous`: the evidence-weighted policy's top candidates are too close, or the
   motif-aware policy has an exact numerical tie between candidates.
 - `alternative`: a lower-ranked candidate retained for audit.
 - `unresolved`: no qualifying candidate was found.
 
-`link_confidence` describes the evidence for that individual row and is
-`high`, `medium`, `low`, or blank. State and confidence are deliberately
-separate: for example, an `alternative` row can have strong individual
-homology even though the motif-level choice remains ambiguous.
+Under motif-aware linking, `link_confidence` describes the top of the
+candidate ranking. All displayed rows carry `high` for a unique maximum
+or `medium` for a tie. Under evidence-weighted linking, the score and
+confidence describe individual rows, with ambiguity reported at the top.
 
 Only a unique `linked/high` result can become the primary assignment in
 `results.tsv`. If its motif has no recognized relationship to the previous
@@ -200,7 +222,7 @@ scoring. With `--methylation-support`, support or contradiction can change the
 final candidate confidence under either policy without rewriting
 `link_confidence`. Consult `results.tsv` and `details/methylation_support.tsv`
 for that final confidence and its update. Architecture disagreement can also
-lower final confidence under the default policy; for an accepted motif-aware
+lower final confidence under the evidence-weighted policy; for an accepted motif-aware
 primary link it remains an annotation. The main table's `assignment_state`
 describes the selected candidate call and is separate from `link_state` here.
 See [Output Schema](output_schema.md) for every output column and null rule.

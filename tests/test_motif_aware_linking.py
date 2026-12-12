@@ -166,3 +166,82 @@ def test_inference_propagates_policy_and_preserves_unknown_observed_position(tmp
     assert calls[0]["architecture_confidence_update"] == "annotation_only"
     assert calls[0]["mod_position"] == ""
     assert calls[0]["mod_position_source"] == "known_motif_input_unknown"
+
+
+@pytest.mark.parametrize("scores,expected,states,truncated", [
+    ({"A": 100, "B": 80}, ["A"], ["linked", "alternative"], "false"),
+    ({"A": 100, "B": 100, "C": 80}, ["A", "B"], ["ambiguous", "ambiguous", "alternative"], "false"),
+    ({f"T{i}": 100 for i in range(1, 7)}, [f"T{i}" for i in range(1, 7)], ["ambiguous"] * 5, "true"),
+])
+def test_primary_membership_survives_display_cap(
+    tmp_path, scores, expected, states, truncated,
+):
+    import json
+
+    rows = reverse_link_known_motifs(**inputs(
+        tmp_path, observed="GATC", chemistry="", position="",
+        hits=[(c, "ref", "1e-20", str(bits), "50", "90", "90")
+              for c, bits in reversed(list(scores.items()))],
+    ), max_links_per_motif=5)
+    assert [r["link_state"] for r in rows] == states
+    assert all(json.loads(r["primary_candidate_ids_json"]) == expected for r in rows)
+    assert all(r["primary_candidate_count"] == str(len(expected)) for r in rows)
+    assert all(r["primary_set_truncated"] == truncated for r in rows)
+
+
+def test_depth_uses_distinct_eligible_targets_before_protein_competition(tmp_path):
+    refs = [(name, motif, "", "") for name, motif in [
+        ("match", "GATC"), ("other", "ACGT"), ("other2", "TGCA"),
+        ("unknown", "NNNN"), ("weak", "TCGA"),
+    ]]
+    hits = [
+        ("a", "match", "0", "100", "90", "100", "100"),
+        ("a", "other", "1e-8", "130", "32", "55", "57"),
+        ("a", "other", "1e-9", "110", "65", "90", "96"),  # second HSP
+        ("a", "other2", "0", "130", "90", "90", "90"),
+        ("a", "unknown", "0", "160", "99", "100", "100"),
+        ("a", "weak", "0", "180", "99", "100", "49"),
+        ("a", "absent", "0", "190", "99", "100", "100"),
+        ("b", "match", "0", "80", "90", "100", "100"),
+        ("b", "other", "0", "80", "100", "100", "100"),
+    ]
+    kwargs = inputs(tmp_path, observed="GATC", chemistry="", position="",
+                    references=refs, hits=hits)
+    del kwargs["policy"]  # exercise the public default
+    a, b = reverse_link_known_motifs(**kwargs)
+    assert (a["reference_competition_rank"], a["reference_bits_gap"]) == ("3", "30")
+    assert (b["reference_competition_rank"], b["reference_bits_gap"]) == ("1", "0")
+    warning = "closer_reference_has_different_motif"
+    assert warning in a["warnings"] and warning not in b["warnings"]
+    assert a["primary_candidate_ids_json"] == '["a"]'
+    for depth in (1, 2):
+        only, = reverse_link_known_motifs(**kwargs, max_depth=depth)
+        assert only["candidate_id"] == "b" and only["primary_candidate_ids_json"] == '["b"]'
+    assert reverse_link_known_motifs(**kwargs, max_depth=3) == [a, b]
+
+
+def test_same_recognition_label_can_raise_rank_without_different_motif_warning(tmp_path):
+    kwargs = inputs(tmp_path, references=[
+        ("same", "TTCGG", "m6A", "3"), ("good", "CCGAA", "m6A", "5"),
+    ], hits=[
+        ("writer", "same", "0", "201.5", "99", "100", "100"),
+        ("writer", "good", "0", "200", "60", "100", "100"),
+    ])
+    row, = reverse_link_known_motifs(**kwargs)
+    assert (row["reference_competition_rank"], row["reference_bits_gap"]) == ("2", "1.5")
+    assert "closer_reference_has_different_motif" not in row["warnings"]
+    unresolved, = reverse_link_known_motifs(**kwargs, max_depth=1)
+    assert unresolved["primary_candidate_ids_json"] == "[]"
+    assert unresolved["reference_competition_rank"] == unresolved["reference_bits_gap"] == ""
+
+
+def test_evidence_weighted_fallback_has_no_characterized_reference_depth(tmp_path):
+    kwargs = inputs(tmp_path, observed="GATC", chemistry="", position="")
+    kwargs["characterized_search_tsv"].write_text("query\ttarget\tevalue\tbits\tpident\tqcov\ttcov\n")
+    kwargs.update(policy="evidence-weighted", calls_by_id={"writer": {
+        "motif_iupac": "GATC", "hit_id": "outside_pool", "hit_bits": "500",
+        "hit_evalue": "0", "hit_qcov": "100", "hit_tcov": "100", "hit_pident": "100",
+    }})
+    row, = reverse_link_known_motifs(**kwargs)
+    assert row["candidate_id"] == "writer"
+    assert row["reference_competition_rank"] == row["reference_bits_gap"] == ""

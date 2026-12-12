@@ -752,13 +752,17 @@ def run(
         ),
     ),
     known_motif_policy: KnownMotifPolicy = typer.Option(
-        KnownMotifPolicy.evidence_weighted,
+        KnownMotifPolicy.motif_aware,
         "--known-motif-policy",
         help=(
-            "With --known-motifs: evidence-weighted retains the original scoring; "
-            "motif-aware selects complete motif matches by sequence alignment, "
-            "with Type III context reported as annotation only."
+            "With --known-motifs, motif-aware selects complete motif matches by alignment. "
+            "Choose evidence-weighted for the v0.4.0 composite scoring policy."
         ),
+    ),
+    known_motif_max_depth: Optional[int] = typer.Option(
+        None, "--known-motif-max-depth", min=1,
+        help="With motif-aware linking, use references up to this competition rank "
+             "within each protein. The default uses all eligible retrieved references.",
     ),
     keep_work: bool = typer.Option(
         False,
@@ -930,6 +934,7 @@ def run(
         methylation_support_tsv=methylation_support,
         known_motifs_tsv=known_motifs,
         known_motif_policy=known_motif_policy.value,
+        known_motif_max_depth=known_motif_max_depth,
         methylation_rescue_unresolved=methylation_rescue_unresolved,
         rebase_search_backend=rebase_search_backend.value,
         motif_sensitivity=motif_sensitivity.value,

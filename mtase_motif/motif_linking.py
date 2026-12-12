@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from mtase_motif.candidate_discovery import GeneCoord, gene_distance, parse_gff_coords
+from mtase_motif.config import DEFAULT_KNOWN_MOTIF_POLICY, validate_known_motif_depth
 from mtase_motif.methylation import methylation_labels, methylation_position, normalize_methylation
 from mtase_motif.motifs import (
     IUPAC_TO_BASES,
@@ -70,6 +73,11 @@ KNOWN_MOTIF_LINK_COLS = [
     "rm_partner_distance_bp",
     "rm_partner_reference_id",
     "warnings",
+    "primary_candidate_ids_json",
+    "primary_candidate_count",
+    "primary_set_truncated",
+    "reference_competition_rank",
+    "reference_bits_gap",
 ]
 
 
@@ -105,6 +113,15 @@ class ReferenceEntry:
     methylation_conflict: str = ""
     mod_position_conflict: str = ""
     metadata_match_state: str = ""
+
+
+@dataclass(frozen=True)
+class RankedReference:
+    hit: SearchHit
+    reference: ReferenceEntry
+    canonical_motif: str
+    competition_rank: int
+    bits_gap: float
 
 
 @dataclass(frozen=True)
@@ -395,12 +412,14 @@ def reverse_link_known_motifs(
     characterized_map_tsv: Optional[Path] = None,
     max_links_per_motif: int = 5,
     rm_window_bp: int = 5_000,
-    policy: str = "evidence-weighted",
+    policy: str = DEFAULT_KNOWN_MOTIF_POLICY,
+    max_depth: Optional[int] = None,
 ) -> list[dict[str, str]]:
     """Rank candidate enzymes for experimentally known motifs and write evidence."""
 
     if policy not in {"evidence-weighted", "motif-aware"}:
         raise MtaseMotifError(f"Unknown known-motif policy: {policy!r}")
+    validate_known_motif_depth(max_depth, policy)
     if max_links_per_motif < 1:
         raise MtaseMotifError("max_links_per_motif must be positive")
     known_motifs = load_known_motifs(known_motifs_tsv)
@@ -414,6 +433,10 @@ def reverse_link_known_motifs(
         characterized_proteins_faa,
         map_tsv=characterized_map_tsv,
     )
+    ranked_references = {
+        cid: _rank_reference_hits(characterized_hits.get(cid, []), reference_catalog, policy)
+        for cid in candidate_rows
+    }
     type_iii_m_hits = (
         _load_search_hits(type_iii_m_search_tsv)
         if type_iii_m_search_tsv is not None and type_iii_m_search_tsv.is_file()
@@ -434,12 +457,11 @@ def reverse_link_known_motifs(
     if policy == "motif-aware":
         rows = _motif_aware_links(
             known_motifs=known_motifs,
-            candidate_rows=candidate_rows,
-            characterized_hits=characterized_hits,
-            reference_catalog=reference_catalog,
+            ranked_references=ranked_references,
             type_iii_m_hits=type_iii_m_hits,
             restriction_partners=restriction_partners,
             max_links_per_motif=max_links_per_motif,
+            max_depth=max_depth,
         )
         write_tsv(out_tsv, KNOWN_MOTIF_LINK_COLS, rows)
         return rows
@@ -532,12 +554,6 @@ def reverse_link_known_motifs(
                 warnings.append("mod_position_" + best.mod_position_compatibility)
             if type_m_quality >= 0.55 and partner is None:
                 warnings.append("type_iii_r_partner_not_found")
-            if _closer_nonmatching_reference(
-                best,
-                characterized_hits.get(candidate_id, []),
-                reference_catalog,
-            ):
-                warnings.append("closer_reference_has_different_motif")
 
             confidence = _link_confidence(
                 score=score,
@@ -586,6 +602,14 @@ def reverse_link_known_motifs(
             assert partner is None or isinstance(partner, RestrictionPartner)
             confidence = str(item["confidence"])
             warnings = list(item["warnings"])
+            pool = ranked_references[str(item["candidate_id"])]
+            selected = pool.get(evidence.hit.target)
+            # A sequence-first fallback or secondary HSP can lack a comparable
+            # characterized-reference alignment at the selected bitscore.
+            if selected and selected.hit.bits != evidence.hit.bits:
+                selected = None
+            if selected and _closer_nonmatching_reference(selected, pool):
+                warnings.append("closer_reference_has_different_motif")
             if rank == 1 and ambiguous_top:
                 link_state = "ambiguous"
                 confidence = "medium"
@@ -610,6 +634,9 @@ def reverse_link_known_motifs(
                     "link_confidence": confidence,
                     "link_score": f"{float(item['score']):.3f}",
                     "link_policy": policy,
+                    "primary_candidate_ids_json": "",
+                    "primary_candidate_count": "",
+                    "primary_set_truncated": "",
                     "reference_id": evidence.reference.reference_id,
                     "reference_target_id": evidence.hit.target,
                     "reference_motif_iupac": evidence.reference.motif_iupac,
@@ -629,6 +656,8 @@ def reverse_link_known_motifs(
                     "motif_mismatches": str(evidence.relation.mismatches),
                     "reference_evalue": f"{evidence.hit.evalue:g}",
                     "reference_bits": f"{evidence.hit.bits:g}",
+                    "reference_competition_rank": str(selected.competition_rank) if selected else "",
+                    "reference_bits_gap": f"{selected.bits_gap:g}" if selected else "",
                     "reference_pident_pct": f"{evidence.hit.pident:g}",
                     "reference_qcov_pct": f"{evidence.hit.qcov:g}",
                     "reference_tcov_pct": f"{evidence.hit.tcov:g}",
@@ -652,39 +681,70 @@ def _alignment_rank(hit: SearchHit) -> tuple[float, ...]:
     return hit.bits, -hit.evalue, hit.qcov, hit.tcov, hit.pident
 
 
+def _passes_link_alignment(hit: SearchHit, policy: str) -> bool:
+    if policy == "motif-aware":
+        return hit.evalue <= 1e-5 and hit.pident >= 30 and hit.qcov >= 50 and hit.tcov >= 50
+    return hit.evalue <= 1e-3 and hit.pident >= 25 and hit.qcov >= 40 and hit.tcov >= 35
+
+
+def _rank_reference_hits(
+    hits: list[SearchHit], catalog: dict[str, ReferenceEntry], policy: str,
+) -> dict[str, RankedReference]:
+    """Rank distinct characterized targets before comparing their labels to the observation."""
+    best_by_target: dict[str, SearchHit] = {}
+    for hit in sorted(hits, key=_alignment_rank, reverse=True):
+        best_by_target.setdefault(hit.target, hit)
+    ranked: dict[str, RankedReference] = {}
+    previous_bits = None
+    top_bits = 0.0
+    competition_rank = 0
+    for hit in best_by_target.values():
+        ref = catalog.get(hit.target)
+        if not _passes_link_alignment(hit, policy) or ref is None or not ref.motif_iupac.strip("N"):
+            continue
+        if not ranked:
+            top_bits = hit.bits
+        if hit.bits != previous_bits:
+            competition_rank = len(ranked) + 1
+            previous_bits = hit.bits
+        ranked[hit.target] = RankedReference(
+            hit, ref, canonicalize_iupac_orientation(ref.motif_iupac),
+            competition_rank, top_bits - hit.bits,
+        )
+    return ranked
+
+
 def _motif_aware_links(
     *,
     known_motifs: list[KnownMotif],
-    candidate_rows: dict[str, dict[str, str]],
-    characterized_hits: dict[str, list[SearchHit]],
-    reference_catalog: dict[str, ReferenceEntry],
+    ranked_references: dict[str, dict[str, RankedReference]],
     type_iii_m_hits: dict[str, list[SearchHit]],
     restriction_partners: dict[str, RestrictionPartner],
     max_links_per_motif: int,
+    max_depth: Optional[int],
 ) -> list[dict[str, str]]:
-    """Select complete motif matches using the published baseline's fixed rules.
+    """Select compatible references within each protein, then compare proteins.
 
     Discovery scores, inferred sequence-first labels and neighborhood evidence
     do not rank or veto these links. Context is attached after selection. The
     existing high/linked labels denote a unique qualifying winner, not a
     calibrated confidence probability; the composite link_score is left blank.
     """
+    by_motif: dict[str, dict[str, list[RankedReference]]] = defaultdict(dict)
+    for cid, pool in ranked_references.items():
+        for ref in pool.values():
+            if max_depth is None or ref.competition_rank <= max_depth:
+                by_motif[ref.canonical_motif].setdefault(cid, []).append(ref)
+
     rows: list[dict[str, str]] = []
     for known in known_motifs:
         candidates: list[tuple[str, ReferenceEvidence, int]] = []
         excluded: set[str] = set()
-        for candidate_id in candidate_rows:
+        observed = canonicalize_iupac_orientation(known.motif_iupac)
+        for candidate_id, references in by_motif.get(observed, {}).items():
             compatible: list[ReferenceEvidence] = []
-            for hit in characterized_hits.get(candidate_id, []):
-                if not (hit.evalue <= 1e-5 and hit.pident >= 30.0
-                        and hit.qcov >= 50.0 and hit.tcov >= 50.0):
-                    continue
-                reference = reference_catalog.get(hit.target)
-                if reference is None or not reference.motif_iupac:
-                    continue
-                if set(reference.motif_iupac) == {"N"}:
-                    continue
-                evidence = _reference_evidence(known, hit, reference)
+            for ref in references:
+                evidence = _reference_evidence(known, ref.hit, ref.reference)
                 if evidence is None or evidence.relation.label != "exact":
                     continue
                 if _reference_conflicts(evidence):
@@ -704,6 +764,9 @@ def _motif_aware_links(
             row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
             row.update(_empty_link_row(known))
             row["link_policy"] = "motif-aware"
+            row["primary_candidate_ids_json"] = "[]"
+            row["primary_candidate_count"] = "0"
+            row["primary_set_truncated"] = "false"
             row["warnings"] = ";".join([
                 "no_qualifying_complete_motif_match", *sorted(excluded),
             ])
@@ -713,7 +776,11 @@ def _motif_aware_links(
         candidates.sort(key=lambda item: item[0])
         candidates.sort(key=lambda item: _alignment_rank(item[1].hit), reverse=True)
         winning_rank = _alignment_rank(candidates[0][1].hit)
-        tied = sum(_alignment_rank(item[1].hit) == winning_rank for item in candidates) > 1
+        primary_ids = sorted(item[0] for item in candidates
+                             if _alignment_rank(item[1].hit) == winning_rank)
+        primary_set = set(primary_ids)
+        tied = len(primary_ids) > 1
+        displayed_ids = {item[0] for item in candidates[:max_links_per_motif]}
         for rank, (candidate_id, evidence, count) in enumerate(
             candidates[:max_links_per_motif], start=1,
         ):
@@ -726,11 +793,11 @@ def _motif_aware_links(
                 warnings.append("mod_position_not_compared")
             if type_m is not None and _sequence_quality(type_m) >= 0.55 and partner is None:
                 warnings.append("type_iii_r_partner_not_found")
-            if _closer_nonmatching_reference(
-                evidence, characterized_hits.get(candidate_id, []), reference_catalog,
-            ):
+            pool = ranked_references[candidate_id]
+            selected = pool[evidence.hit.target]
+            if _closer_nonmatching_reference(selected, pool):
                 warnings.append("closer_reference_has_different_motif")
-            if tied and rank == 1:
+            if tied and candidate_id in primary_set:
                 warnings.append("top_candidates_tied")
             row = {key: "" for key in KNOWN_MOTIF_LINK_COLS}
             row.update({
@@ -741,9 +808,14 @@ def _motif_aware_links(
                 "source": known.source,
                 "candidate_id": candidate_id,
                 "rank": str(rank),
-                "link_state": ("ambiguous" if tied else "linked") if rank == 1 else "alternative",
+                "link_state": ("ambiguous" if tied else "linked") if candidate_id in primary_set else "alternative",
                 "link_confidence": "medium" if tied else "high",
                 "link_policy": "motif-aware",
+                "reference_competition_rank": str(selected.competition_rank),
+                "reference_bits_gap": f"{selected.bits_gap:g}",
+                "primary_candidate_ids_json": json.dumps(primary_ids),
+                "primary_candidate_count": str(len(primary_ids)),
+                "primary_set_truncated": str(not primary_set <= displayed_ids).lower(),
                 "reference_id": evidence.reference.reference_id,
                 "reference_target_id": evidence.hit.target,
                 "reference_motif_iupac": evidence.reference.motif_iupac,
@@ -926,12 +998,7 @@ def _matching_reference_evidence(
 ) -> list[ReferenceEvidence]:
     evidences: list[ReferenceEvidence] = []
     for hit in hits:
-        if (
-            hit.evalue > 1e-3
-            or hit.pident < 25.0
-            or hit.qcov < 40.0
-            or hit.tcov < 35.0
-        ):
+        if not _passes_link_alignment(hit, "evidence-weighted"):
             continue
         reference = catalog.get(hit.target)
         if reference is None or not reference.motif_iupac:
@@ -1142,21 +1209,10 @@ def _link_confidence(
 
 
 def _closer_nonmatching_reference(
-    chosen: ReferenceEvidence,
-    hits: list[SearchHit],
-    catalog: dict[str, ReferenceEntry],
+    chosen: RankedReference, pool: dict[str, RankedReference],
 ) -> bool:
-    chosen_quality = _sequence_quality(chosen.hit)
-    chosen_motif = canonicalize_iupac_orientation(chosen.reference.motif_iupac)
-    for hit in hits:
-        reference = catalog.get(hit.target)
-        if reference is None or not reference.motif_iupac:
-            continue
-        if canonicalize_iupac_orientation(reference.motif_iupac) == chosen_motif:
-            continue
-        if _sequence_quality(hit) > chosen_quality + 0.01:
-            return True
-    return False
+    return any(ref.hit.bits > chosen.hit.bits and ref.canonical_motif != chosen.canonical_motif
+               for ref in pool.values())
 
 
 def _modification_compatibility(
@@ -1328,6 +1384,7 @@ def _sequence_quality(hit: Optional[SearchHit]) -> float:
 
 def _empty_link_row(known: KnownMotif) -> dict[str, str]:
     return {
+        **dict.fromkeys(KNOWN_MOTIF_LINK_COLS, ""),
         "known_motif_id": known.motif_id,
         "observed_motif_iupac": known.motif_iupac,
         "methylation": known.methylation,

@@ -1,6 +1,7 @@
 cff-version: "1.2.0"
 message: "Please cite this software and report the version or commit used."
 type: software
+version: "0.5.0"
 title: "mtase-motif"
 authors:
   - name: "LRSLab"
